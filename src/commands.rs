@@ -2205,13 +2205,54 @@ fn pdf_underlays(host: &dyn HostApi, only: &[Handle]) -> Vec<(Underlay, String, 
         })
         .filter(|u| only.is_empty() || only.contains(&u.common.handle))
         .filter_map(|u| match doc.objects.get(&u.definition_handle) {
-            Some(ObjectType::UnderlayDefinition(d)) if matches!(d.underlay_type, UnderlayType::Pdf) => {
+            Some(ObjectType::UnderlayDefinition(d))
+                if matches!(d.underlay_type, UnderlayType::Pdf) || matches!(u.underlay_type, UnderlayType::Pdf) =>
+            {
                 let page = d.page_name.trim().parse::<usize>().ok().filter(|p| *p >= 1).unwrap_or(1);
                 Some((u.clone(), d.file_path.clone(), page))
             }
             _ => None,
         })
         .collect()
+}
+
+
+/// What the drawing holds, for PT_CONVERT's report: entity types with their
+/// count, underlays with their type and whether their definition is found,
+/// and the file of every raster image.
+fn drawing_summary(host: &dyn HostApi) -> String {
+    let doc = host.document();
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for e in doc.entities() {
+        let name = e.as_entity().entity_type().to_string();
+        match counts.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, c)) => *c += 1,
+            None => counts.push((name, 1)),
+        }
+        match e {
+            EntityType::Underlay(u) => {
+                let def = match doc.objects.get(&u.definition_handle) {
+                    Some(ObjectType::UnderlayDefinition(d)) => format!("{:?} \"{}\"", d.underlay_type, d.file_path),
+                    Some(_) => "definizione di altro tipo / other definition".into(),
+                    None => format!("definizione {:X} mancante / missing", u.definition_handle.value()),
+                };
+                notes.push(format!("Underlay {:?} → {def}", u.underlay_type));
+            }
+            EntityType::RasterImage(i) => notes.push(format!("Raster Image \"{}\"", i.file_path)),
+            _ => {}
+        }
+    }
+    if counts.is_empty() {
+        return tr!("nessuno", "none").into();
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut s = counts.iter().map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(", ");
+    for n in notes.iter().take(10) {
+        s.push_str("; ");
+        s.push_str(n);
+    }
+    s
 }
 
 fn is_pdf_name(name: &str) -> bool {
@@ -2231,9 +2272,10 @@ fn convert_underlays(host: &mut dyn HostApi, folder: Option<&Path>) {
         list = pdf_underlays(host, &[]);
     }
     if list.is_empty() {
-        host.push_info(tr!(
-            "PT_CONVERT: nel disegno non ci sono PDF Underlay da convertire.",
-            "PT_CONVERT: the drawing has no PDF underlays to convert."
+        let seen = drawing_summary(host);
+        host.push_info(&tr!(
+            format!("PT_CONVERT: nel disegno non ci sono PDF Underlay da convertire. Oggetti presenti: {seen}."),
+            format!("PT_CONVERT: the drawing has no PDF underlays to convert. Objects found: {seen}.")
         ));
         return;
     }
