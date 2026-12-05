@@ -12,6 +12,8 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.1.0] - 2026-12-05
+
 ### Aggiunto
 - Prima versione, nata dal codice di Raster Tools 0.8.0 e compilata per Open CAD
   Studio **v2026.48** (Plugin API 33). Scheda **PDF**, comandi `PT_`.

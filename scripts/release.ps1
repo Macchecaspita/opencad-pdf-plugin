@@ -98,8 +98,8 @@ $verRe = '(?m)^(version\s*=\s*")([^"]*)(")'
 $m = [regex]::Match($cargo, $verRe)
 if (-not $m.Success) { Fail "non trovo 'version = ...' in Cargo.toml." }
 $Current = $m.Groups[2].Value
-if ([version]$Version -le [version]$Current) {
-    Fail "la nuova versione ($Version) deve essere maggiore di quella attuale ($Current)."
+if ([version]$Version -lt [version]$Current) {
+    Fail "la nuova versione ($Version) non può essere minore di quella attuale ($Current)."
 }
 
 # ── CHANGELOG ────────────────────────────────────────────────────────────────
