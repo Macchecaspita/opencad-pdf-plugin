@@ -150,6 +150,37 @@ pub fn closed_shapes(host: &dyn HostApi) -> Vec<(Handle, Vec<P3>)> {
     out
 }
 
+/// Every open line in the drawing that can serve as a cut line — lines and
+/// open polylines (arcs flattened) — as world point lists. Shapes whose
+/// plane is not the XY plane are skipped.
+pub fn open_lines(host: &dyn HostApi) -> Vec<(Handle, Vec<P3>)> {
+    let mut out = Vec::new();
+    for e in host.document().entities() {
+        let (pts, z): (Vec<P2>, f64) = match e {
+            EntityType::Line(l) => (vec![[l.start.x, l.start.y], [l.end.x, l.end.y]], l.start.z),
+            EntityType::LwPolyline(p) if plan_normal(&p.normal) && !p.is_closed && p.vertices.len() >= 2 => {
+                let v: Vec<(P2, f64)> = p.vertices.iter().map(|v| ([v.location.x, v.location.y], v.bulge)).collect();
+                (geom::flatten_bulged(&v, false, ARC_STEP), p.elevation)
+            }
+            EntityType::Polyline2D(p) if plan_normal(&p.normal) && !p.is_closed() && p.vertices.len() >= 2 => {
+                let v: Vec<(P2, f64)> = p.vertices.iter().map(|v| ([v.location.x, v.location.y], v.bulge)).collect();
+                (geom::flatten_bulged(&v, false, ARC_STEP), p.elevation)
+            }
+            EntityType::Polyline(p) if !p.is_closed() && p.vertices.len() >= 2 => {
+                let z = p.vertices[0].location.z;
+                (p.vertices.iter().map(|v| [v.location.x, v.location.y]).collect(), z)
+            }
+            _ => continue,
+        };
+        let pts = geom::dedup(&pts, 1e-12);
+        if pts.len() >= 2 {
+            out.push((e.common().handle, pts.into_iter().map(|p| [p[0], p[1], z]).collect()));
+        }
+    }
+    out
+}
+
+
 // ── Entity helpers ───────────────────────────────────────────────────────────
 
 pub fn p3(v: &Vector3) -> P3 {
@@ -413,6 +444,8 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
         "PT_CLIPPL" => start_pline(host, tools::ClipKind::Keep),
         "PT_HOLEPL" => start_pline(host, tools::ClipKind::Hole),
         "PT_CUTPL" => start_pline(host, tools::ClipKind::Cut),
+        "PT_CUTLINE" => start_cutline(host, false),
+        "PT_SPLITLINE" => start_cutline(host, true),
         "PT_CLIPPOLYAPPLY" => {
             if !args.is_empty() {
                 clip_poly_apply(host, &args);
@@ -727,6 +760,19 @@ fn start_pline(host: &mut dyn HostApi, kind: tools::ClipKind) {
     }
     let pre = single_selected(host);
     host.start_interactive(Box::new(tools::PlineClipTool::new(images, shapes, kind, pre)));
+}
+
+/// `PT_CUTLINE` (keep one side) / `PT_SPLITLINE` (two pictures): cut a PDF
+/// along an open line drawn by clicks or already in the drawing.
+fn start_cutline(host: &mut dyn HostApi, split: bool) {
+    let images = tools::snapshots(host);
+    if images.is_empty() {
+        host.push_error(tr!("Nel disegno non ci sono PDF o immagini.", "The drawing has no PDFs or images."));
+        return;
+    }
+    let lines = open_lines(host);
+    let pre = single_selected(host);
+    host.start_interactive(Box::new(tools::CutLineTool::new(images, lines, split, pre)));
 }
 
 fn start_pick(host: &mut dyn HostApi, verb: &'static str, what: &'static str) {
@@ -1540,6 +1586,8 @@ fn clip_region(host: &mut dyn HostApi, h: Handle, mode: &str, world: &[P3], poly
         ("KEEP", true) => ("PT_CLIPPOLY", tr!("il poligono", "the polygon")),
         ("HOLE", true) => ("PT_HOLEPOLY", tr!("il poligono", "the polygon")),
         ("CUT", true) => ("PT_CUTPOLY", tr!("il poligono", "the polygon")),
+        ("KEEPLINE", _) => ("PT_CUTLINE", tr!("la linea di taglio", "the cut line")),
+        ("CUTLINE", _) => ("PT_SPLITLINE", tr!("la linea di taglio", "the cut line")),
         _ => {
             host.push_error(tr!("Modo di ritaglio sconosciuto: usa KEEP, HOLE o CUT.", "Unknown clip mode: use KEEP, HOLE or CUT."));
             return;
@@ -1568,7 +1616,7 @@ fn clip_region(host: &mut dyn HostApi, h: Handle, mode: &str, world: &[P3], poly
     // The polygon trimmed to the frame (the frame is convex).
     let on_image = geom::clip_convex(&px, &full);
 
-    match mode.as_str() {
+    match mode.trim_end_matches("LINE") {
         "KEEP" => {
             let nested = clip_active(&img) && img.clip_boundary.clip_mode == ClipMode::Outside;
             let region = if !nested {

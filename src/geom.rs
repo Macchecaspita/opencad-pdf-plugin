@@ -570,6 +570,151 @@ pub fn direction(a: P3, b: P3) -> Option<f64> {
     (dx.hypot(dy) > EPS).then(|| dy.atan2(dx))
 }
 
+// ── Cutting along an open line ──────────────────────────────────────────────
+
+/// Why an open line cannot cut the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCutError {
+    /// Fewer than two distinct points.
+    TooShort,
+    /// The line, or its extensions to the edges, crosses itself.
+    Crossing,
+    /// The chosen point lies on the line.
+    OnLine,
+}
+
+/// Where a point on the border of the box `lo`–`hi` lies along it,
+/// counter-clockwise from the bottom-left corner: bottom 0–1, right 1–2,
+/// top 2–3, left 3–4.
+fn perimeter_pos(lo: P2, hi: P2, p: P2) -> f64 {
+    let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+    let e = 1e-9 * w.max(h).max(1.0);
+    if (p[1] - lo[1]).abs() <= e && p[0] < hi[0] - e {
+        (p[0] - lo[0]) / w
+    } else if (p[0] - hi[0]).abs() <= e && p[1] < hi[1] - e {
+        1.0 + (p[1] - lo[1]) / h
+    } else if (p[1] - hi[1]).abs() <= e && p[0] > lo[0] + e {
+        2.0 + (hi[0] - p[0]) / w
+    } else {
+        3.0 + (hi[1] - p[1]).max(0.0) / h
+    }
+}
+
+/// Corner `k` (mod 4) of the box: 0 bottom-left, 1 bottom-right, 2
+/// top-right, 3 top-left.
+fn box_corner(lo: P2, hi: P2, k: i64) -> P2 {
+    match k.rem_euclid(4) {
+        0 => lo,
+        1 => [hi[0], lo[1]],
+        2 => hi,
+        _ => [lo[0], hi[1]],
+    }
+}
+
+/// Where the ray from `p` (inside the box) along `d` leaves the box.
+fn ray_exit(lo: P2, hi: P2, p: P2, d: P2) -> P2 {
+    let mut t = f64::INFINITY;
+    for i in 0..2 {
+        if d[i] > 1e-300 {
+            t = t.min((hi[i] - p[i]) / d[i]);
+        } else if d[i] < -1e-300 {
+            t = t.min((lo[i] - p[i]) / d[i]);
+        }
+    }
+    let q = [p[0] + d[0] * t, p[1] + d[1] * t];
+    [q[0].clamp(lo[0], hi[0]), q[1].clamp(lo[1], hi[1])]
+}
+
+/// Whether an open path crosses itself (segments that are not neighbours
+/// touch).
+pub fn path_crosses_itself(path: &[P2]) -> bool {
+    let n = path.len();
+    for i in 0..n.saturating_sub(1) {
+        for j in i + 2..n - 1 {
+            if segments_cross(path[i], path[i + 1], path[j], path[j + 1]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The two sides of an open line that cuts the picture `w`×`h` from edge
+/// to edge. The line's first and last segments are extended straight on
+/// until they leave a box around the picture, so the line need not reach
+/// the edges; each side is a simple polygon covering everything on that
+/// side of the line within the box.
+pub fn line_sides(line: &[P2], w: f64, h: f64) -> Result<[Vec<P2>; 2], LineCutError> {
+    let line = dedup(line, 1e-9 * w.max(h).max(1.0));
+    if line.len() < 2 {
+        return Err(LineCutError::TooShort);
+    }
+    // the box: picture and line, with a wide margin
+    let (mut lo, mut hi) = ([0.0f64, 0.0f64], [w, h]);
+    for p in &line {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    let m = (hi[0] - lo[0]).max(hi[1] - lo[1]) * 0.5 + 1.0;
+    let (lo, hi) = ([lo[0] - m, lo[1] - m], [hi[0] + m, hi[1] + m]);
+    let n = line.len();
+    let dir = |a: P2, b: P2| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy);
+        [dx / l, dy / l]
+    };
+    let q0 = ray_exit(lo, hi, line[0], dir(line[1], line[0]));
+    let qn = ray_exit(lo, hi, line[n - 1], dir(line[n - 2], line[n - 1]));
+    let mut path = vec![q0];
+    path.extend_from_slice(&line);
+    path.push(qn);
+    let path = dedup(&path, 1e-12);
+    if path_crosses_itself(&path) {
+        return Err(LineCutError::Crossing);
+    }
+    let (a, b) = (perimeter_pos(lo, hi, qn), perimeter_pos(lo, hi, q0));
+    // side 1: from the line's end round the box counter-clockwise to its start
+    let mut ccw = path.clone();
+    let b_up = if b > a { b } else { b + 4.0 };
+    let mut k = a.floor() as i64 + 1;
+    while (k as f64) < b_up - 1e-12 {
+        ccw.push(box_corner(lo, hi, k));
+        k += 1;
+    }
+    // side 2: the same, clockwise
+    let mut cw = path;
+    let b_down = if b < a { b } else { b - 4.0 };
+    let mut k = a.ceil() as i64 - 1;
+    while (k as f64) > b_down + 1e-12 {
+        cw.push(box_corner(lo, hi, k));
+        k -= 1;
+    }
+    Ok([dedup(&ccw, 1e-12), dedup(&cw, 1e-12)])
+}
+
+/// The side of `line` (see [`line_sides`]) that holds `pick`.
+pub fn line_side(line: &[P2], w: f64, h: f64, pick: P2) -> Result<Vec<P2>, LineCutError> {
+    let [a, b] = line_sides(line, w, h)?;
+    let on_line = dedup(line, 1e-12).windows(2).any(|s| {
+        let (p, q) = (s[0], s[1]);
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let l2 = dx * dx + dy * dy;
+        let t = (((pick[0] - p[0]) * dx + (pick[1] - p[1]) * dy) / l2).clamp(0.0, 1.0);
+        let (cx, cy) = (p[0] + dx * t - pick[0], p[1] + dy * t - pick[1]);
+        cx.hypot(cy) <= 1e-9 * w.max(h).max(1.0)
+    });
+    if on_line {
+        return Err(LineCutError::OnLine);
+    }
+    if point_in_polygon(&a, pick) {
+        Ok(a)
+    } else if point_in_polygon(&b, pick) {
+        Ok(b)
+    } else {
+        Err(LineCutError::OnLine)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,5 +956,58 @@ mod tests {
         assert_eq!(units_per_inch("mm"), Some(25.4));
         assert_eq!(units_per_inch("IN"), Some(1.0));
         assert_eq!(units_per_inch("furlong"), None);
+    }
+
+    fn area_in_frame(poly: &[P2], w: f64, h: f64) -> f64 {
+        let full = vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+        signed_area(&clip_convex(poly, &full)).abs()
+    }
+
+    #[test]
+    fn straight_line_halves_the_picture() {
+        // a vertical line in the middle, not reaching the edges
+        let line = [[50.0, 20.0], [50.0, 60.0]];
+        let [a, b] = line_sides(&line, 100.0, 80.0).unwrap();
+        assert!(is_simple(&a) && is_simple(&b));
+        assert!((area_in_frame(&a, 100.0, 80.0) - 4000.0).abs() < 1e-6);
+        assert!((area_in_frame(&b, 100.0, 80.0) - 4000.0).abs() < 1e-6);
+        let left = line_side(&line, 100.0, 80.0, [10.0, 40.0]).unwrap();
+        assert!(point_in_polygon(&left, [1.0, 1.0]));
+        assert!(!point_in_polygon(&left, [99.0, 79.0]));
+        let right = line_side(&line, 100.0, 80.0, [90.0, 5.0]).unwrap();
+        assert!(point_in_polygon(&right, [99.0, 1.0]));
+    }
+
+    #[test]
+    fn broken_line_side_to_side() {
+        // from the left edge to the bottom edge with a bend: a corner piece
+        let line = [[0.0, 40.0], [30.0, 30.0], [40.0, 0.0]];
+        let corner = line_side(&line, 100.0, 80.0, [5.0, 5.0]).unwrap();
+        let rest = line_side(&line, 100.0, 80.0, [90.0, 70.0]).unwrap();
+        let (ac, ar) = (area_in_frame(&corner, 100.0, 80.0), area_in_frame(&rest, 100.0, 80.0));
+        // the corner piece: two triangles of 0,40-30,30-0,0 and 0,0-30,30-40,0
+        assert!((ac - (600.0 + 600.0)).abs() < 1e-6, "{ac}");
+        assert!((ac + ar - 8000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn diagonal_and_box_corners() {
+        // a diagonal through opposite corners, extended past them
+        let line = [[10.0, 10.0], [20.0, 20.0]];
+        let [a, b] = line_sides(&line, 30.0, 30.0).unwrap();
+        assert!((area_in_frame(&a, 30.0, 30.0) - 450.0).abs() < 1e-6);
+        assert!((area_in_frame(&b, 30.0, 30.0) - 450.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn bad_lines() {
+        assert_eq!(line_sides(&[[1.0, 1.0]], 10.0, 10.0).unwrap_err(), LineCutError::TooShort);
+        // a zig-zag that crosses itself
+        let z = [[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]];
+        assert_eq!(line_sides(&z, 10.0, 10.0).unwrap_err(), LineCutError::Crossing);
+        // a U whose extensions come back across it
+        let u = [[2.0, 8.0], [2.0, 2.0], [8.0, 2.0], [8.0, 8.0], [1.0, 8.0]];
+        assert_eq!(line_sides(&u, 10.0, 10.0).unwrap_err(), LineCutError::Crossing);
+        assert_eq!(line_side(&[[0.0, 5.0], [10.0, 5.0]], 10.0, 10.0, [5.0, 5.0]).unwrap_err(), LineCutError::OnLine);
     }
 }

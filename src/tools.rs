@@ -571,6 +571,238 @@ impl InteractiveCommand for PlineClipTool {
     }
 }
 
+// ── Cut along an open line, side to side ───────────────────────────────────
+
+/// Pick a PDF, draw the cut line by clicks (Enter ends it) or pick a line /
+/// open polyline already in the drawing, then click the side to keep.
+/// `split`: keep both sides, the clicked one as a new picture.
+pub struct CutLineTool {
+    images: Vec<Snapshot>,
+    lines: Vec<(Handle, Vec<P3>)>,
+    split: bool,
+    target: Option<usize>,
+    pts: Vec<P3>,
+    /// The finished line, waiting for the side.
+    line: Option<Vec<P3>>,
+    msg: Option<String>,
+}
+
+impl CutLineTool {
+    pub fn new(images: Vec<Snapshot>, lines: Vec<(Handle, Vec<P3>)>, split: bool, preselected: Option<Handle>) -> Self {
+        let target = preselected.and_then(|h| index_of(&images, h));
+        CutLineTool { images, lines, split, target, pts: Vec::new(), line: None, msg: None }
+    }
+
+    fn name(&self) -> &'static str {
+        if self.split {
+            "PT_SPLITLINE"
+        } else {
+            "PT_CUTLINE"
+        }
+    }
+
+    fn color(&self) -> [f32; 4] {
+        if self.split {
+            ORANGE
+        } else {
+            GREEN
+        }
+    }
+
+    /// The side of the line holding `pt`, in world coordinates.
+    fn side(&self, line: &[P3], pt: P3) -> Result<Vec<P3>, geom::LineCutError> {
+        let s = &self.images[self.target.expect("image chosen")];
+        let f = s.frame;
+        let px: Vec<P2> = line.iter().filter_map(|&p| f.to_pixel(p)).collect();
+        let pick = f.to_pixel(pt).ok_or(geom::LineCutError::OnLine)?;
+        let side = geom::line_side(&px, f.w, f.h, pick)?;
+        Ok(side.into_iter().map(|p| f.to_world(p)).collect())
+    }
+
+    fn error_text(e: geom::LineCutError) -> &'static str {
+        match e {
+            geom::LineCutError::TooShort => tr!("servono almeno 2 punti", "at least 2 points are needed"),
+            geom::LineCutError::Crossing => tr!(
+                "la linea (o il suo prolungamento fino ai bordi) si incrocia: disegnala da lato a lato",
+                "the line (or its extension to the edges) crosses itself: draw it from side to side"
+            ),
+            geom::LineCutError::OnLine => tr!("clicca da una parte della linea, non sopra", "click on one side of the line, not on it"),
+        }
+    }
+
+    fn end_line(&mut self, line: Vec<P3>) -> CommandStep {
+        if line.len() < 2 {
+            self.msg = Some(Self::error_text(geom::LineCutError::TooShort).into());
+            return CommandStep::NeedPoint;
+        }
+        // check the extensions now, before asking for the side
+        let s = &self.images[self.target.expect("image chosen")];
+        let px: Vec<P2> = line.iter().filter_map(|&p| s.frame.to_pixel(p)).collect();
+        if let Err(e) = geom::line_sides(&px, s.frame.w, s.frame.h) {
+            self.msg = Some(Self::error_text(e).into());
+            self.pts.clear();
+            return CommandStep::NeedPoint;
+        }
+        self.msg = None;
+        self.line = Some(line);
+        CommandStep::NeedPoint
+    }
+
+    fn choose_image(&mut self, idx: Option<usize>) -> CommandStep {
+        match idx {
+            Some(i) => {
+                self.target = Some(i);
+                self.msg = None;
+            }
+            None => self.msg = Some(tr!("non è un PDF o un'immagine", "not a PDF or image").into()),
+        }
+        CommandStep::NeedPoint
+    }
+
+    fn add_point(&mut self, pt: P3) -> CommandStep {
+        if let Some(l) = self.pts.last() {
+            if (l[0] - pt[0]).abs() < 1e-12 && (l[1] - pt[1]).abs() < 1e-12 {
+                return CommandStep::NeedPoint; // double click on the same spot
+            }
+        }
+        self.msg = None;
+        self.pts.push(pt);
+        CommandStep::NeedPoint
+    }
+
+    fn pick_side(&mut self, pt: P3) -> CommandStep {
+        let line = self.line.clone().expect("line finished");
+        match self.side(&line, pt) {
+            Ok(side) => {
+                let t = self.target.expect("image chosen");
+                commands::set_pending_poly(side);
+                CommandStep::Dispatch(format!(
+                    "PT_CLIPPOLYAPPLY {:X} {}",
+                    self.images[t].handle.value(),
+                    if self.split { "CUTLINE" } else { "KEEPLINE" }
+                ))
+            }
+            Err(e) => {
+                self.msg = Some(Self::error_text(e).into());
+                CommandStep::NeedPoint
+            }
+        }
+    }
+}
+
+impl InteractiveCommand for CutLineTool {
+    fn prompt(&self) -> String {
+        let name = self.name();
+        let p = match (self.target, self.pts.len(), &self.line) {
+            (None, _, _) => tr!(format!("{name}: seleziona il PDF da tagliare"), format!("{name}: select the PDF to cut")),
+            (Some(_), _, Some(_)) if self.split => tr!(
+                format!("{name}: clicca la parte che diventa un PDF separato"),
+                format!("{name}: click the part that becomes a separate PDF")
+            ),
+            (Some(_), _, Some(_)) => tr!(format!("{name}: clicca la parte da tenere"), format!("{name}: click the part to keep")),
+            (Some(_), 0, None) => tr!(
+                format!("{name}: primo punto della linea di taglio, oppure seleziona una linea o polilinea aperta"),
+                format!("{name}: first point of the cut line, or select a line or open polyline")
+            ),
+            (Some(_), 1, None) => tr!(format!("{name}: punto successivo"), format!("{name}: next point")),
+            (Some(_), _, None) => tr!(
+                format!("{name}: punto successivo — Invio per finire la linea"),
+                format!("{name}: next point — Enter to finish the line")
+            ),
+        };
+        with_msg(&self.msg, p)
+    }
+
+    fn on_point(&mut self, pt: [f64; 3]) -> CommandStep {
+        if self.target.is_none() {
+            let i = hit(&self.images, pt);
+            return self.choose_image(i);
+        }
+        if self.line.is_some() {
+            return self.pick_side(pt);
+        }
+        self.add_point(pt)
+    }
+
+    fn on_enter(&mut self) -> CommandStep {
+        if self.target.is_none() || (self.pts.is_empty() && self.line.is_none()) {
+            return CommandStep::Cancel;
+        }
+        if self.line.is_some() {
+            return CommandStep::NeedPoint;
+        }
+        let line = std::mem::take(&mut self.pts);
+        self.end_line(line)
+    }
+
+    fn needs_object_pick(&self) -> bool {
+        self.target.is_none() || (self.pts.is_empty() && self.line.is_none())
+    }
+
+    fn on_object_pick(&mut self, handle: Handle, pt: [f64; 3]) -> CommandStep {
+        if self.target.is_none() {
+            let i = index_of(&self.images, handle).or_else(|| hit(&self.images, pt));
+            return self.choose_image(i);
+        }
+        // an existing line or open polyline; anything else is a first point
+        match self.lines.iter().find(|(h, _)| *h == handle) {
+            Some((_, l)) if self.pts.is_empty() && self.line.is_none() => {
+                let l = l.clone();
+                self.end_line(l)
+            }
+            _ => self.on_point(pt),
+        }
+    }
+
+    fn on_cursor_move(&mut self, pt: [f64; 3]) -> Vec<PreviewWire> {
+        let Some(t) = self.target else {
+            return hit(&self.images, pt)
+                .map(|i| vec![PreviewWire::with_color(self.images[i].outline(), CYAN)])
+                .unwrap_or_default();
+        };
+        let s = &self.images[t];
+        let mut wires = vec![PreviewWire::with_color(s.visible_outline(), GREY)];
+        if let Some(line) = &self.line {
+            wires.push(PreviewWire::with_color(line.clone(), RED));
+            if let Ok(side) = self.side(line, pt) {
+                // the chosen part, trimmed to the picture
+                let px: Vec<P2> = side.iter().filter_map(|&p| s.frame.to_pixel(p)).collect();
+                let on_pic = geom::clip_convex(&px, &s.frame.full_px());
+                if on_pic.len() >= 3 {
+                    wires.push(PreviewWire::with_color(ring(on_pic.iter().map(|&p| s.frame.to_world(p)).collect()), self.color()));
+                }
+            }
+            return wires;
+        }
+        if self.pts.is_empty() {
+            if let Some((_, l)) = self.lines.iter().find(|(_, l)| near_line(l, pt, s)) {
+                wires.push(PreviewWire::with_color(l.clone(), RED));
+            }
+            return wires;
+        }
+        let mut path = self.pts.clone();
+        path.push(pt);
+        wires.push(PreviewWire::with_color(path, RED));
+        wires
+    }
+}
+
+/// Whether `pt` is close to the line `l` (1% of the picture's diagonal).
+fn near_line(l: &[P3], pt: P3, s: &Snapshot) -> bool {
+    let (w, h) = s.frame.world_size();
+    let tol = w.hypot(h) * 0.01;
+    l.windows(2).any(|seg| {
+        let (a, b) = (seg[0], seg[1]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dy * dy;
+        if l2 <= 0.0 {
+            return false;
+        }
+        let t = (((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / l2).clamp(0.0, 1.0);
+        (a[0] + dx * t - pt[0]).hypot(a[1] + dy * t - pt[1]) <= tol
+    })
+}
+
 // ── Proportional resize by dragging a corner ───────────────────────────────
 
 pub struct ResizeTool {
