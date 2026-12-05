@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Pubblica una nuova versione di Raster Tools.
+    Pubblica una nuova versione di PDF Tools.
 
 .DESCRIPTION
     1. controlla il numero di versione e che il tag non esista già;
@@ -192,7 +192,7 @@ try {
     Run 'git' @('add', '-A')
     Run 'git' @('commit', '-m', "Versione $Version")
     Run 'git' @('push', 'origin', 'main')
-    Run 'git' @('tag', '-a', $Tag, '-m', "Raster Tools $Version")
+    Run 'git' @('tag', '-a', $Tag, '-m', "PDF Tools $Version")
     Run 'git' @('push', 'origin', $Tag)
 }
 catch {

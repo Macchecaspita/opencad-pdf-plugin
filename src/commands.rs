@@ -409,6 +409,20 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
             }
         }
         "PT_LIST" => list(host),
+        "PT_FRONT" => {
+            let sel = selected_images(host);
+            if sel.is_empty() {
+                start_pick(host, "PT_FRONTAPPLY", tr!("portare davanti", "bring to the front"));
+            } else {
+                bring_front(host, &sel);
+            }
+        }
+        "PT_FRONTAPPLY" => {
+            if !args.is_empty() {
+                let hs = parse_handles(args[0]);
+                bring_front(host, &hs);
+            }
+        }
         "PT_BACK" => {
             let sel = selected_images(host);
             if sel.is_empty() {
@@ -627,47 +641,45 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
 
 fn help(host: &mut dyn HostApi) {
     host.push_info(tr!(
-        "Raster Tools — immagini GIF/JPG/PNG/BMP/TIFF/WebP.\n\
+        "PDF Tools — pagine PDF (anche disegni vettoriali) come immagini nel disegno.\n\
          PT_GUIDE: guida rapida in una finestra.\n\
-         PT_ATTACH: inserisce un'immagine o il PDF di una mappa (a schermo, per larghezza, a DPI con scala, o 1 pixel = 1 unità).\n\
-         PT_ALIGN: allinea l'immagine a due punti (sposta, ruota e scala).\n\
-         PT_ROTATE: ruota con il mouse (centro, riferimento, nuova direzione) o di un angolo esatto (Invio).\n\
-         PT_BACK: porta le immagini dietro al disegno.\n\
-         PT_CLIP: ritaglia con un rettangolo (tiene l'interno; ripetuto, restringe).\n\
-         PT_CLIPHOLE: nasconde la parte dentro il rettangolo.\n\
-         PT_CUT: separa la parte nel rettangolo in una nuova immagine, spostabile.\n\
-         PT_CLIPPOLY / PT_HOLEPOLY / PT_CUTPOLY: come sopra, con un poligono disegnato a clic (Invio chiude).\n\
-         PT_CLIPPL / PT_HOLEPL / PT_CUTPL: come sopra, con una polilinea chiusa, un cerchio o un'ellisse esistenti.\n\
+         PT_ATTACH: inserisce una pagina di un PDF (scelta pagina e risoluzione) in dimensioni reali 1:N, a schermo, per larghezza o 1 pixel = 1 unità.\n\
+         PT_SIZE: scala con un fattore che calcoli tu, oppure larghezza, altezza o DPI.\n\
+         PT_RESIZE: scala trascinando un angolo (proporzionale).\n\
+         PT_ALIGN: allinea il PDF a due punti (sposta, ruota e scala).\n\
+         PT_ROTATE: ruota con il mouse o di un angolo esatto (Invio).\n\
+         PT_CUTLINE: taglia con una linea aperta da lato a lato (disegnata a clic o una linea/polilinea esistente) e tiene la parte cliccata.\n\
+         PT_SPLITLINE: come PT_CUTLINE, ma separa le due parti in due PDF distinti.\n\
+         PT_CLIP / PT_CLIPPOLY / PT_CLIPPL: ritaglia con rettangolo, poligono o polilinea chiusa (tiene l'interno).\n\
+         PT_CLIPHOLE / PT_HOLEPOLY / PT_HOLEPL: nasconde l'interno.\n\
+         PT_CUT / PT_CUTPOLY / PT_CUTPL: separa l'interno in un nuovo PDF spostabile.\n\
          PT_UNCLIP: toglie il ritaglio.\n\
-         PT_TRANSP: rende trasparente un colore cliccato sull'immagine (crea una copia PNG).\n\
+         PT_TRANSP: rende trasparente un colore cliccato sul PDF (bianco, rosso…) SOLO su quel PDF.\n\
          PT_TRANSPOFF: toglie la trasparenza.\n\
-         PT_RESIZE: ridimensiona trascinando un angolo (proporzionale).\n\
-         PT_SIZE: larghezza, altezza, fattore di scala o risoluzione DPI.\n\
-         PT_PATH: cambia il file su disco dell'immagine.\n\
-         PT_FIND: cerca in una cartella le immagini il cui file manca.\n\
-         PT_LIST: elenco immagini con percorso, pixel, dimensioni e stato.\n\
+         PT_FRONT / PT_BACK: porta il PDF davanti o dietro (per vedere quello sotto attraverso la trasparenza).\n\
+         PT_LIST: elenco con percorso, pixel, dimensioni e stato.\n\
+         PT_PATH / PT_FIND: cambia il file su disco / cerca in una cartella i file spostati.\n\
          PT_PURGE: sposta in una sottocartella le copie trasparenti non usate.\n\
          PT_LANG IT|EN|AUTO: lingua del plugin (AUTO segue Open CAD Studio).\n\
          PT_DIAG ON|OFF: registro diagnostico.",
-        "Raster Tools — GIF/JPG/PNG/BMP/TIFF/WebP images.\n\
+        "PDF Tools — PDF pages (vector drawings too) as images in the drawing.\n\
          PT_GUIDE: quick guide in a dialog.\n\
-         PT_ATTACH: insert an image or a map PDF (on screen, by width, by DPI with scale, or 1 pixel = 1 unit).\n\
-         PT_ALIGN: align the image to two points (move, turn and scale).\n\
-         PT_ROTATE: rotate by mouse (centre, reference, new direction) or by an exact angle (Enter).\n\
-         PT_BACK: send images behind the drawing.\n\
-         PT_CLIP: clip with a rectangle (keeps the inside; repeated, it narrows).\n\
-         PT_CLIPHOLE: hide the part inside the rectangle.\n\
-         PT_CUT: split the part inside the rectangle off into a new, movable image.\n\
-         PT_CLIPPOLY / PT_HOLEPOLY / PT_CUTPOLY: as above, with a polygon drawn by clicks (Enter closes it).\n\
-         PT_CLIPPL / PT_HOLEPL / PT_CUTPL: as above, with an existing closed polyline, circle or ellipse.\n\
+         PT_ATTACH: insert a PDF page (choose page and resolution) at real size 1:N, on screen, by width or 1 pixel = 1 unit.\n\
+         PT_SIZE: scale by a factor you work out, or to a width, height or DPI.\n\
+         PT_RESIZE: scale by dragging a corner (proportional).\n\
+         PT_ALIGN: align the PDF to two points (move, turn and scale).\n\
+         PT_ROTATE: rotate by mouse or by an exact angle (Enter).\n\
+         PT_CUTLINE: cut along an open line from side to side (drawn by clicks, or an existing line/polyline) and keep the part clicked.\n\
+         PT_SPLITLINE: like PT_CUTLINE, but split the two parts into two separate PDFs.\n\
+         PT_CLIP / PT_CLIPPOLY / PT_CLIPPL: clip with a rectangle, polygon or closed polyline (keeps the inside).\n\
+         PT_CLIPHOLE / PT_HOLEPOLY / PT_HOLEPL: hide the inside.\n\
+         PT_CUT / PT_CUTPOLY / PT_CUTPL: split the inside off into a new, movable PDF.\n\
          PT_UNCLIP: remove the clip.\n\
-         PT_TRANSP: make a colour clicked on the image transparent (creates a PNG copy).\n\
+         PT_TRANSP: make a colour clicked on the PDF (white, red…) transparent on THAT PDF ONLY.\n\
          PT_TRANSPOFF: turn transparency off.\n\
-         PT_RESIZE: resize by dragging a corner (proportional).\n\
-         PT_SIZE: width, height, scale factor or DPI resolution.\n\
-         PT_PATH: change the image's file on disk.\n\
-         PT_FIND: search a folder for images whose file is missing.\n\
-         PT_LIST: list images with path, pixels, size and status.\n\
+         PT_FRONT / PT_BACK: bring the PDF to the front or send it behind (to see the one below through the transparency).\n\
+         PT_LIST: list with path, pixels, size and status.\n\
+         PT_PATH / PT_FIND: change the file on disk / search a folder for moved files.\n\
          PT_PURGE: move unused transparent copies to a subfolder.\n\
          PT_LANG IT|EN|AUTO: plugin language (AUTO follows Open CAD Studio).\n\
          PT_DIAG ON|OFF: diagnostic log."
@@ -1040,6 +1052,28 @@ fn pdf_to_image(host: &mut dyn HostApi, pdf: &Path, page: usize, dpi: f64) -> Re
         save_png(host, &out, r.w, r.h, &r.rgba)?;
     }
     Ok((out.to_string_lossy().into_owned(), r.dpi))
+}
+
+/// Put images in front of everything else (the host's `DRAWORDER FRONT`),
+/// e.g. a PDF with a transparent background over another one.
+fn bring_front(host: &mut dyn HostApi, handles: &[Handle]) {
+    if handles.is_empty() {
+        return;
+    }
+    let before = host.selection();
+    let ok = host.set_selection(handles).is_ok() && host.execute_command("DRAWORDER FRONT");
+    let _ = host.set_selection(&before);
+    if ok {
+        host.push_info(&tr!(
+            format!("PT_FRONT: {} PDF/immagine/i portati davanti.", handles.len()),
+            format!("PT_FRONT: {} PDF(s)/image(s) brought to the front.", handles.len())
+        ));
+    } else {
+        host.push_error(tr!(
+            "PT_FRONT: Open CAD Studio non ha accettato DRAWORDER. Seleziona il PDF e usa DRAWORDER › Davanti.",
+            "PT_FRONT: Open CAD Studio did not accept DRAWORDER. Select the PDF and use DRAWORDER › Front."
+        ));
+    }
 }
 
 /// Put images behind everything else (the host's `DRAWORDER BACK` on them),

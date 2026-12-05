@@ -1590,8 +1590,6 @@ impl TranspDialog {
         let hex = crate::pixels::hex_color(color);
         let ink_hex = crate::pixels::hex_color(ink);
         let [r, g, b] = color;
-        // Colouring suits a scan on light paper; a photo keeps its colours.
-        let light = color.iter().all(|&c| c >= 200);
         let def = DialogDef::new(tr!("Colore trasparente", "Transparent colour"))
             .with_control(info(tr!(
                 format!("Colore scelto: {hex}  (R {r}, G {g}, B {b})"),
@@ -1604,7 +1602,7 @@ impl TranspDialog {
                     "Tolerance % (0 = this exact colour only)"
                 )
                 .into(),
-                default: if lossy { 10.0 } else { 2.0 },
+                default: if lossy { 12.0 } else { 8.0 },
                 min: Some(0.0),
                 max: Some(100.0),
                 step: Some(1.0),
@@ -1624,19 +1622,20 @@ impl TranspDialog {
                     format!("Colora il resto con il colore del layer {layer} ({ink_hex}), bordi sfumati"),
                     format!("Colour the rest with layer {layer}'s colour ({ink_hex}), soft edges")
                 ),
-                default: light,
+                default: false,
             })
             .with_control(info(
                 tr!(
-                    "Colorare è adatto alle scansioni di mappe e disegni: le linee nere diventano del \
-                     colore del layer e risaltano sullo sfondo scuro (vale per tutta l'immagine, \
-                     anche con l'opzione dell'area). Viene creata una copia PNG accanto al file \
-                     originale, che non viene modificato. Per tornare indietro: Annulla (Ctrl+Z) \
-                     oppure PT_TRANSPOFF.",
-                    "Colouring suits scanned maps and drawings: black lines take the layer's colour \
-                     and stand out on the dark background (it applies to the whole image, even with \
-                     the area option). A PNG copy is created next to the original file, which is left \
-                     unchanged. To go back: Undo (Ctrl+Z) or PT_TRANSPOFF."
+                    "La trasparenza vale solo per questo PDF: gli altri restano come sono. \
+                     Colorare il resto è adatto alle scansioni: le linee nere prendono il colore \
+                     del layer e risaltano sullo sfondo scuro (vale per tutta l'immagine, anche con \
+                     l'opzione dell'area). Viene creata una copia PNG nuova; il file originale non \
+                     viene modificato. Per tornare indietro: Annulla (Ctrl+Z) oppure PT_TRANSPOFF.",
+                    "Transparency applies to this PDF only: the others stay as they are. \
+                     Colouring the rest suits scans: black lines take the layer's colour and stand \
+                     out on the dark background (it applies to the whole image, even with the area \
+                     option). A new PNG copy is created; the original file is left unchanged. To go \
+                     back: Undo (Ctrl+Z) or PT_TRANSPOFF."
                 )
                 .into(),
             ))
@@ -2067,29 +2066,27 @@ impl InteractiveCommand for PurgeDialog {
 pub fn guide_sections() -> Vec<(&'static str, &'static str)> {
     if crate::i18n::italian() {
         vec![
-            ("Inserisci immagine", "Scegli il file (JPG, PNG, TIFF… o il PDF di un estratto di mappa), il modo di dimensionarla e il layer (di serie RASTER), poi clicca il punto in basso a sinistra. Per una mappa catastale da PDF: DPI 300, scala 1:2000, unità metri. L'immagine va dietro al disegno."),
-            ("Allinea con 2 punti", "Georeferenzia: clicca un punto riconoscibile sull'immagine e dove deve andare, poi un secondo punto lontano dal primo e la sua destinazione. L'immagine si sposta, ruota e scala da sola. Invio dopo la prima coppia = solo spostamento."),
-            ("Ruota", "Clicca il centro di rotazione, poi un punto di riferimento sull'immagine e la nuova direzione (allinea a una linea). Invio = angolo esatto in una finestra."),
-            ("Porta dietro", "Mette le immagini scelte dietro alle linee del disegno."),
-            ("Ritaglia / Foro / Separa pezzo", "Clic sull'immagine e due angoli: tiene l'interno, nasconde l'interno o lo stacca in un'immagine nuova da spostare. Dal menu ▾: con un poligono disegnato a clic o con una polilinea chiusa, un cerchio, un'ellisse. Togli ritaglio annulla."),
-            ("Colore trasparente", "Clic sull'immagine, poi sul colore da togliere (es. il bianco della carta). Tolleranza per i colori simili; \"Colora il resto con il colore del layer\" rende le linee del colore del layer, leggibili sullo sfondo scuro. Crea una copia PNG, l'originale resta. Togli trasparenza la spegne."),
-            ("Trascina / Dimensioni / DPI", "Ingrandisci a occhio tenendo fermo un angolo, oppure a larghezza, altezza, fattore di scala o DPI esatti."),
-            ("Cambia percorso / Cerca in cartella", "Collega l'immagine a un altro file; se le foto sono state spostate, scegli un file nella nuova cartella e il plugin ritrova le altre."),
-            ("Elenco / Pulisci copie", "Elenco: immagini con percorso, pixel, dimensioni e stato del file. Pulisci copie: sposta in una sottocartella le copie trasparenti non più usate."),
-            ("Altro", "Ogni comando si annulla con Ctrl+Z. Comandi da tastiera: PT_HELP (riepilogo), PT_LANG IT|EN|AUTO (lingua), PT_DIAG ON|OFF (registro diagnostico). Progetto amatoriale, senza garanzia: tieni una copia dei disegni."),
+            ("Inserisci PDF", "Scegli il PDF, la pagina e la risoluzione di lettura (0 = automatica). Funziona con disegni vettoriali, testi e scansioni. Dimensioni reali: indica la scala del disegno nel PDF (es. 1:100) e le unità del disegno, e la tavola entra nelle sue misure vere. Ogni PDF inserito diventa un PNG suo accanto al PDF, sul layer PDF, dietro al disegno."),
+            ("Scala / dimensioni", "Scala il PDF con un fattore che calcoli tu (es. 0,5 o 2,37), oppure a larghezza, altezza o DPI esatti. Trascina: a occhio tenendo fermo un angolo. Allinea 2 punti: sposta, ruota e scala portando due punti del PDF sui punti giusti."),
+            ("Taglia con linea", "Clic sul PDF, poi i punti della linea di taglio (anche spezzata, non serve chiuderla né arrivare ai bordi: viene prolungata da lato a lato) e Invio; oppure seleziona una linea o polilinea aperta già disegnata. Poi clicca la parte da tenere: l'altra sparisce."),
+            ("Separa con linea", "Come Taglia con linea, ma le due parti restano entrambe, come due PDF distinti: la parte cliccata diventa un PDF nuovo che puoi spostare."),
+            ("Ritaglia / Foro / Separa pezzo", "Con un rettangolo (due angoli), un poligono a clic o una polilinea chiusa / cerchio / ellisse: tiene l'interno, lo nasconde o lo stacca in un PDF nuovo. Togli ritaglio annulla."),
+            ("Colore trasparente", "Clic sul PDF, poi sul colore da togliere (il bianco della carta, un rosso…). La trasparenza vale SOLO per il PDF scelto: gli altri PDF non cambiano, anche se vengono dallo stesso file. Tolleranza per i colori simili; \"Solo l'area\" toglie solo la zona collegata al punto. Si può ripetere per togliere più colori. Togli trasparenza la spegne."),
+            ("Vedere un PDF sotto l'altro", "Rendi trasparente lo sfondo del PDF che sta sopra, poi usa Porta davanti / Porta dietro per scegliere quale sta sopra: attraverso le parti trasparenti si vede quello sotto."),
+            ("Elenco / Pulisci copie", "Elenco: PDF e immagini con percorso, pixel, dimensioni e stato del file. Pulisci copie: sposta in una sottocartella le copie trasparenti non più usate."),
+            ("Altro", "Ogni comando si annulla con Ctrl+Z. Comandi da tastiera: PT_HELP (riepilogo), PT_PATH / PT_FIND (file spostati), PT_LANG IT|EN|AUTO, PT_DIAG ON|OFF. Progetto amatoriale, senza garanzia: tieni una copia dei disegni."),
         ]
     } else {
         vec![
-            ("Insert image", "Choose the file (JPG, PNG, TIFF… or a map extract PDF), how to size it and the layer (RASTER by default), then click the bottom-left point. For a cadastral map PDF: 300 DPI, scale 1:2000, metres. The image goes behind the drawing."),
-            ("Align with 2 points", "Georeference: click a recognisable point on the image and where it must go, then a second point far from the first and its target. The image moves, turns and scales by itself. Enter after the first pair = move only."),
-            ("Rotate", "Click the centre of rotation, then a reference point on the image and its new direction (aligns to a line). Enter = exact angle in a dialog."),
-            ("Send behind", "Puts the chosen images behind the drawing's lines."),
-            ("Clip / Hole / Split piece", "Click the image and two corners: keeps the inside, hides the inside or splits it into a new movable image. From the ▾ menu: with a polygon drawn by clicks or with a closed polyline, circle or ellipse. Remove clip undoes it."),
-            ("Transparent colour", "Click the image, then the colour to drop (e.g. the paper's white). Tolerance for similar colours; \"Colour the rest with the layer's colour\" makes the lines the layer's colour, readable on the dark background. Makes a PNG copy, the original stays. Transparency off turns it off."),
-            ("Drag / Size / DPI", "Enlarge by eye keeping a corner fixed, or to an exact width, height, scale factor or DPI."),
-            ("Change path / Find in folder", "Link the image to another file; if the photos were moved, pick a file in the new folder and the plugin finds the others."),
-            ("List / Clean up copies", "List: images with path, pixels, size and file status. Clean up copies: moves unused transparent copies to a subfolder."),
-            ("More", "Every command undoes with Ctrl+Z. Typed commands: PT_HELP (summary), PT_LANG IT|EN|AUTO (language), PT_DIAG ON|OFF (diagnostic log). Hobby project, no warranty: keep a copy of your drawings."),
+            ("Insert PDF", "Choose the PDF, the page and the reading resolution (0 = automatic). Works with vector drawings, text and scans. Real size: give the drawing's scale in the PDF (e.g. 1:100) and the drawing units, and the sheet comes in at its true size. Every PDF inserted becomes a PNG of its own next to the PDF, on layer PDF, behind the drawing."),
+            ("Scale / size", "Scale the PDF by a factor you work out (e.g. 0.5 or 2.37), or to an exact width, height or DPI. Drag: by eye keeping a corner fixed. Align 2 points: move, turn and scale by bringing two points of the PDF onto the right spots."),
+            ("Cut with line", "Click the PDF, then the points of the cut line (it may bend; it need not be closed nor reach the edges: it is extended from side to side) and Enter; or select a line or open polyline already drawn. Then click the part to keep: the other one disappears."),
+            ("Split with line", "Like Cut with line, but both parts stay, as two separate PDFs: the part clicked becomes a new PDF you can move."),
+            ("Clip / Hole / Split piece", "With a rectangle (two corners), a polygon by clicks or a closed polyline / circle / ellipse: keeps the inside, hides it or splits it off into a new PDF. Remove clip undoes it."),
+            ("Transparent colour", "Click the PDF, then the colour to drop (the paper's white, a red…). Transparency applies to the chosen PDF ONLY: other PDFs do not change, even when they come from the same file. Tolerance for similar colours; \"Area only\" drops just the region connected to the point. Repeat to drop more colours. Transparency off turns it off."),
+            ("Seeing one PDF under another", "Make the background of the PDF on top transparent, then use Bring to front / Send behind to choose which one is on top: the one below shows through the transparent parts."),
+            ("List / Clean up copies", "List: PDFs and images with path, pixels, size and file status. Clean up copies: moves unused transparent copies to a subfolder."),
+            ("More", "Every command undoes with Ctrl+Z. Typed commands: PT_HELP (summary), PT_PATH / PT_FIND (moved files), PT_LANG IT|EN|AUTO, PT_DIAG ON|OFF. Hobby project, no warranty: keep a copy of your drawings."),
         ]
     }
 }
@@ -2101,7 +2098,7 @@ pub struct GuideDialog {
 
 impl GuideDialog {
     pub fn new() -> Self {
-        let mut def = DialogDef::new(tr!("Raster Tools — guida rapida", "Raster Tools — quick guide"));
+        let mut def = DialogDef::new(tr!("PDF Tools — guida rapida", "PDF Tools — quick guide"));
         for (title, text) in guide_sections() {
             def = def.with_control(info(format!("▸ {title}\n{text}")));
         }

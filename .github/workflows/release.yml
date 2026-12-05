@@ -17,14 +17,14 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            lib: libopencad_raster_plugin.so
-            asset: opencad.rastertools-linux-x86_64.so
+            lib: libopencad_pdf_plugin.so
+            asset: opencad.pdftools-linux-x86_64.so
           - os: windows-latest
-            lib: opencad_raster_plugin.dll
-            asset: opencad.rastertools-windows-x86_64.dll
+            lib: opencad_pdf_plugin.dll
+            asset: opencad.pdftools-windows-x86_64.dll
           - os: macos-latest
-            lib: libopencad_raster_plugin.dylib
-            asset: opencad.rastertools-macos-aarch64.dylib
+            lib: libopencad_pdf_plugin.dylib
+            asset: opencad.pdftools-macos-aarch64.dylib
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -86,6 +86,6 @@ jobs:
           cp artifacts/*/* dist/
           cp plugin.toml dist/
           # Versions 0.x are marked "in fase di test" in the title.
-          title="Raster Tools ${GITHUB_REF_NAME}"
+          title="PDF Tools ${GITHUB_REF_NAME}"
           case "$GITHUB_REF_NAME" in v0.*) title="$title (versione di test)";; esac
           gh release create "${GITHUB_REF_NAME}" dist/* --title "$title" --notes-file notes.md --latest

@@ -2,7 +2,6 @@
 
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
 
-use crate::imgsize::EXTENSIONS;
 
 pub struct RasterModule;
 
@@ -12,22 +11,6 @@ fn cmd(id: &'static str, label: &'static str, svg: &'static [u8]) -> RibbonItem 
         label,
         icon: IconKind::Svg(svg),
         event: ModuleEvent::Command(id.to_string()),
-    })
-}
-
-/// A tool that opens the native file picker first; the host then dispatches
-/// `"<command> <path>"` with the path's case preserved.
-fn file_tool(id: &'static str, label: &'static str, svg: &'static [u8], title: &str) -> RibbonItem {
-    RibbonItem::LargeTool(ToolDef {
-        id,
-        label,
-        icon: IconKind::Svg(svg),
-        event: ModuleEvent::PluginFileDialog {
-            command: id.to_string(),
-            title: title.to_string(),
-            filter_name: tr!("Immagini raster", "Raster images").to_string(),
-            extensions: EXTENSIONS.iter().map(|e| e.to_string()).collect(),
-        },
     })
 }
 
@@ -68,19 +51,22 @@ impl CadModule for RasterModule {
             vec![
                 RibbonGroup {
                     title: tr!("Inserisci", "Insert"),
-                    tools: vec![cmd("PT_ATTACH", tr!("Inserisci immagine", "Insert image"), include_bytes!("../icons/attach.svg"))],
+                    tools: vec![cmd("PT_ATTACH", tr!("Inserisci PDF", "Insert PDF"), include_bytes!("../icons/pdf.svg"))],
                 },
                 RibbonGroup {
-                    title: tr!("Posizione", "Position"),
+                    title: tr!("Scala e posizione", "Scale and position"),
                     tools: vec![
+                        cmd("PT_SIZE", tr!("Scala / dimensioni", "Scale / size"), include_bytes!("../icons/size.svg")),
+                        cmd("PT_RESIZE", tr!("Trascina", "Drag"), include_bytes!("../icons/resize.svg")),
                         cmd("PT_ALIGN", tr!("Allinea 2 punti", "Align 2 points"), include_bytes!("../icons/align.svg")),
                         cmd("PT_ROTATE", tr!("Ruota", "Rotate"), include_bytes!("../icons/rotate.svg")),
-                        cmd("PT_BACK", tr!("Porta dietro", "Send behind"), include_bytes!("../icons/back.svg")),
                     ],
                 },
                 RibbonGroup {
-                    title: tr!("Ritaglio", "Clip"),
+                    title: tr!("Taglio", "Cut"),
                     tools: vec![
+                        cmd("PT_CUTLINE", tr!("Taglia con linea", "Cut with line"), include_bytes!("../icons/cutline.svg")),
+                        cmd("PT_SPLITLINE", tr!("Separa con linea", "Split with line"), include_bytes!("../icons/splitline.svg")),
                         clip_menu("PT_CLIP_MENU", tr!("Ritaglia", "Clip"), CLIP, ["PT_CLIP", "PT_CLIPPOLY", "PT_CLIPPL"]),
                         clip_menu("PT_HOLE_MENU", tr!("Foro", "Hole"), HOLE, ["PT_CLIPHOLE", "PT_HOLEPOLY", "PT_HOLEPL"]),
                         clip_menu("PT_CUT_MENU", tr!("Separa pezzo", "Split piece"), CUT, ["PT_CUT", "PT_CUTPOLY", "PT_CUTPL"]),
@@ -88,34 +74,17 @@ impl CadModule for RasterModule {
                     ],
                 },
                 RibbonGroup {
-                    title: tr!("Trasparenza", "Transparency"),
+                    title: tr!("Trasparenza e ordine", "Transparency and order"),
                     tools: vec![
                         cmd("PT_TRANSP", tr!("Colore trasparente", "Transparent colour"), include_bytes!("../icons/transp.svg")),
                         cmd("PT_TRANSPOFF", tr!("Togli trasparenza", "Transparency off"), include_bytes!("../icons/transpoff.svg")),
-                    ],
-                },
-                RibbonGroup {
-                    title: tr!("Dimensioni", "Size"),
-                    tools: vec![
-                        cmd("PT_RESIZE", tr!("Trascina", "Drag"), include_bytes!("../icons/resize.svg")),
-                        cmd("PT_SIZE", tr!("Dimensioni / DPI", "Size / DPI"), include_bytes!("../icons/size.svg")),
+                        cmd("PT_FRONT", tr!("Porta davanti", "Bring to front"), include_bytes!("../icons/front.svg")),
+                        cmd("PT_BACK", tr!("Porta dietro", "Send behind"), include_bytes!("../icons/back.svg")),
                     ],
                 },
                 RibbonGroup {
                     title: "File",
                     tools: vec![
-                        file_tool(
-                            "PT_PATH",
-                            tr!("Cambia percorso", "Change path"),
-                            include_bytes!("../icons/path.svg"),
-                            tr!("Nuovo file per le immagini selezionate", "New file for the selected images"),
-                        ),
-                        file_tool(
-                            "PT_FIND",
-                            tr!("Cerca in cartella", "Find in folder"),
-                            include_bytes!("../icons/find.svg"),
-                            tr!("Scegli un file qualsiasi nella cartella dove cercare le immagini mancanti", "Choose any file in the folder to search for missing images"),
-                        ),
                         cmd("PT_LIST", tr!("Elenco", "List"), include_bytes!("../icons/list.svg")),
                         cmd("PT_PURGE", tr!("Pulisci copie", "Clean up copies"), include_bytes!("../icons/purge.svg")),
                     ],
