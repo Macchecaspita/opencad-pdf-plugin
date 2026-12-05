@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use ocs_plugin_api::host::codec;
 use ocs_plugin_api::host::{HostApi, HostSettingValue};
 
-use codec::entities::{ClipBoundary, ClipMode, ClipType, ImageDisplayFlags, RasterImage};
+use codec::entities::{ClipBoundary, ClipMode, ClipType, ImageDisplayFlags, RasterImage, Underlay, UnderlayDisplayFlags, UnderlayType};
 use codec::objects::ObjectType;
 use codec::{EntityType, Handle, Vector2, Vector3};
 
@@ -616,6 +616,22 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
             }
         }
 
+        "PT_CONVERT" => {
+            if rest.is_empty() {
+                convert_underlays(host, None);
+            } else {
+                convert_underlays(host, Some(Path::new(rest.trim().trim_matches('"'))));
+            }
+        }
+        "PT_CONVERTFIND" => {
+            // the host's file picker hands over a file in the folder to search
+            let p = Path::new(rest.trim().trim_matches('"'));
+            let folder = if p.is_dir() { Some(p.to_path_buf()) } else { p.parent().map(Path::to_path_buf) };
+            match folder {
+                Some(f) if !rest.trim().is_empty() => convert_underlays(host, Some(&f)),
+                _ => host.push_error(tr!("PT_CONVERT: nessuna cartella scelta.", "PT_CONVERT: no folder chosen.")),
+            }
+        }
         "PT_FIND" => {
             if rest.is_empty() {
                 host.start_interactive(Box::new(tools::FindDialog::new()));
@@ -644,6 +660,7 @@ fn help(host: &mut dyn HostApi) {
         "PDF Tools — pagine PDF (anche disegni vettoriali) come immagini nel disegno.\n\
          PT_GUIDE: guida rapida in una finestra.\n\
          PT_ATTACH: inserisce una pagina di un PDF (scelta pagina e risoluzione) in dimensioni reali 1:N, a schermo, per larghezza o 1 pixel = 1 unità.\n\
+         PT_CONVERT [cartella]: converte i PDF Underlay già nel disegno (es. da AutoCAD) in PDF del plugin, stessa posizione, scala, rotazione e ritaglio; cerca il PDF anche nella cartella del disegno.\n\
          PT_SIZE: scala con un fattore che calcoli tu, oppure larghezza, altezza o DPI.\n\
          PT_RESIZE: scala trascinando un angolo (proporzionale).\n\
          PT_ALIGN: allinea il PDF a due punti (sposta, ruota e scala).\n\
@@ -665,6 +682,7 @@ fn help(host: &mut dyn HostApi) {
         "PDF Tools — PDF pages (vector drawings too) as images in the drawing.\n\
          PT_GUIDE: quick guide in a dialog.\n\
          PT_ATTACH: insert a PDF page (choose page and resolution) at real size 1:N, on screen, by width or 1 pixel = 1 unit.\n\
+         PT_CONVERT [folder]: convert the PDF underlays already in the drawing (e.g. from AutoCAD) into plugin PDFs, same place, scale, rotation and clip; also looks for the PDF in the drawing's folder.\n\
          PT_SIZE: scale by a factor you work out, or to a width, height or DPI.\n\
          PT_RESIZE: scale by dragging a corner (proportional).\n\
          PT_ALIGN: align the PDF to two points (move, turn and scale).\n\
@@ -860,7 +878,7 @@ fn attach_place(host: &mut dyn HostApi, args: &[&str]) {
     let mut pdf_dpi = None;
     let path = if is_pdf(&path) {
         match pdf_to_image(host, Path::new(&path), page, rdpi) {
-            Ok((out, dpi)) => {
+            Ok((out, dpi, _, _)) => {
                 let name = file_name_only(&out).to_string();
                 pdf_note = tr!(
                     format!(" Dal PDF (pagina {page}): {name}, {} DPI.", fmt_len(dpi)),
@@ -1033,12 +1051,13 @@ pub fn is_pdf(path: &str) -> bool {
 /// Render page `page` (1-based) of a PDF at `dpi` (0 = automatic) into a new
 /// PNG next to it, `<name>_p<page>-<n>.png`. Returns the PNG path and the
 /// resolution used.
-fn pdf_to_image(host: &mut dyn HostApi, pdf: &Path, page: usize, dpi: f64) -> Result<(String, f64), String> {
+/// Also returns the page size in points and the picture size in pixels.
+fn pdf_to_image(host: &mut dyn HostApi, pdf: &Path, page: usize, dpi: f64) -> Result<(String, f64, (f64, f64), (u32, u32)), String> {
     let data = std::fs::read(pdf).map_err(|e| e.to_string())?;
     let dpi = if dpi > 0.0 { dpi } else { crate::render::auto_dpi(&data) };
     host.push_info(&tr!(
-        format!("PT_ATTACH: lettura della pagina {page} del PDF a {} DPI, attendere…", fmt_len(dpi)),
-        format!("PT_ATTACH: reading page {page} of the PDF at {} DPI, please wait…", fmt_len(dpi))
+        format!("PDF: lettura della pagina {page} di {} a {} DPI, attendere…", file_name_only(&pdf.to_string_lossy()), fmt_len(dpi)),
+        format!("PDF: reading page {page} of {} at {} DPI, please wait…", file_name_only(&pdf.to_string_lossy()), fmt_len(dpi))
     ));
     let r = crate::render::render_page(&data, page.saturating_sub(1), dpi)?;
     drop(data);
@@ -1051,7 +1070,7 @@ fn pdf_to_image(host: &mut dyn HostApi, pdf: &Path, page: usize, dpi: f64) -> Re
     } else {
         save_png(host, &out, r.w, r.h, &r.rgba)?;
     }
-    Ok((out.to_string_lossy().into_owned(), r.dpi))
+    Ok((out.to_string_lossy().into_owned(), r.dpi, r.page_pt, (r.w, r.h)))
 }
 
 /// Put images in front of everything else (the host's `DRAWORDER FRONT`),
@@ -2172,13 +2191,156 @@ fn replace_image(
     Some(h)
 }
 
+
+// ── PT_CONVERT: PDF underlays → PDF Tools pictures ─────────────────────────
+
+/// A PDF underlay of the drawing: the entity, its definition's file path and
+/// page.
+fn pdf_underlays(host: &dyn HostApi, only: &[Handle]) -> Vec<(Underlay, String, usize)> {
+    let doc = host.document();
+    doc.entities()
+        .filter_map(|e| match e {
+            EntityType::Underlay(u) => Some(u),
+            _ => None,
+        })
+        .filter(|u| only.is_empty() || only.contains(&u.common.handle))
+        .filter_map(|u| match doc.objects.get(&u.definition_handle) {
+            Some(ObjectType::UnderlayDefinition(d)) if matches!(d.underlay_type, UnderlayType::Pdf) => {
+                let page = d.page_name.trim().parse::<usize>().ok().filter(|p| *p >= 1).unwrap_or(1);
+                Some((u.clone(), d.file_path.clone(), page))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn is_pdf_name(name: &str) -> bool {
+    is_pdf(name)
+}
+
+/// `PT_CONVERT [folder]`: every PDF underlay (the selected ones, or all)
+/// becomes a PDF Tools picture in the same place, with the same scale,
+/// rotation and clip, so it shows even when Open CAD Studio cannot find the
+/// PDF at the path stored in the drawing, and can be cut and made
+/// transparent. The PDF is looked for at the stored path, next to the
+/// drawing and, when given, in `folder` and its subfolders.
+fn convert_underlays(host: &mut dyn HostApi, folder: Option<&Path>) {
+    let sel = host.selection();
+    let mut list = pdf_underlays(host, &sel);
+    if list.is_empty() && !sel.is_empty() {
+        list = pdf_underlays(host, &[]);
+    }
+    if list.is_empty() {
+        host.push_info(tr!(
+            "PT_CONVERT: nel disegno non ci sono PDF Underlay da convertire.",
+            "PT_CONVERT: the drawing has no PDF underlays to convert."
+        ));
+        return;
+    }
+    let dir = dwg_dir(host);
+    let index = folder.map(|f| index_folder(f, true, is_pdf_name));
+    let (mut done, mut missing, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    for (u, stored, page) in list {
+        let name = file_name_only(&stored).to_string();
+        let found = resolve(&stored, dir.as_deref())
+            .or_else(|| index.as_ref().and_then(|ix| ix.get(&name.to_lowercase()).cloned()));
+        let Some(pdf) = found else {
+            missing.push(stored);
+            continue;
+        };
+        match convert_one(host, &u, &pdf, page) {
+            Ok(h) => done.push(h),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    if !done.is_empty() {
+        host.set_dirty();
+        let _ = host.set_selection(&done);
+        host.push_info(&tr!(
+            format!(
+                "PT_CONVERT: {} PDF convertito/i, nella stessa posizione e scala. Ora puoi usare \
+                 trasparenza e tagli; Ctrl+Z annulla.",
+                done.len()
+            ),
+            format!(
+                "PT_CONVERT: {} PDF(s) converted, in the same place and scale. Transparency and \
+                 cuts now work on them; Ctrl+Z undoes.",
+                done.len()
+            )
+        ));
+    }
+    for f in failed {
+        host.push_error(&format!("PT_CONVERT: {f}"));
+    }
+    if !missing.is_empty() {
+        let names = missing.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
+        host.push_error(&tr!(
+            format!(
+                "PT_CONVERT: PDF non trovato/i: {names}. Né al percorso salvato nel disegno né nella \
+                 cartella del disegno. Usa Converti PDF › Cerca in cartella e scegli un file nella \
+                 cartella dove si trovano."
+            ),
+            format!(
+                "PT_CONVERT: PDF(s) not found: {names}. Neither at the path stored in the drawing nor \
+                 in the drawing's folder. Use Convert PDF › Search in folder and pick a file in the \
+                 folder where they are."
+            )
+        ));
+    }
+}
+
+/// One underlay → one picture, put in its place in the draw order; the
+/// underlay is erased. Returns the picture's handle.
+fn convert_one(host: &mut dyn HostApi, u: &Underlay, pdf: &Path, page: usize) -> Result<Handle, String> {
+    if u.normal.z < 0.999_999 {
+        return Err(tr!("underlay non sul piano XY, saltato", "underlay not in the XY plane, skipped").into());
+    }
+    let (png, _dpi, page_pt, (w, h)) = pdf_to_image(host, pdf, page, 0.0)?;
+    let page_in = (page_pt.0 / 72.0, page_pt.1 / 72.0);
+    let place = geom::UnderlayPlace {
+        ins: [u.insertion_point.x, u.insertion_point.y, u.insertion_point.z],
+        rotation: u.rotation,
+        sx: u.x_scale,
+        sy: u.y_scale,
+    };
+    let f = place.image_frame(page_in, w, h);
+    let mut img = RasterImage::new(&png, v3(f.ins), w as f64, h as f64);
+    img.u_vector = v3(f.u);
+    img.v_vector = v3(f.v);
+    img.common = u.common.clone();
+    img.common.handle = Handle::NULL;
+    img.common.reactors.clear();
+    img.common.xdictionary_handle = None;
+    let clip: Vec<P2> = u.clip_boundary_vertices.iter().map(|p| [p.x, p.y]).collect();
+    if u.flags.contains(UnderlayDisplayFlags::CLIPPING) && clip.len() >= 2 {
+        let px = geom::underlay_clip_px(&clip, page_in, w, h);
+        if let Some(shape) = geom::shape_from_px(h as f64, &px) {
+            set_shape(&mut img, &shape, if u.clip_inverted { ClipMode::Inside } else { ClipMode::Outside });
+        }
+    }
+    host.begin_undo_group("PT_CONVERT");
+    let new = host.add_entity(EntityType::RasterImage(img));
+    if new.is_null() {
+        host.end_undo_group();
+        return Err(tr!("il CAD non ha accettato l'immagine (layer bloccato?)", "the CAD did not accept the picture (locked layer?)").into());
+    }
+    let old = u.common.handle;
+    let placed = host.set_selection(&[new]).is_ok() && host.execute_command(&format!("DRAWORDER ABOVE {}", hex(old)));
+    if !placed {
+        crate::diag::log(&format!("  PT_CONVERT: DRAWORDER ABOVE {} refused", hex(old)));
+    }
+    host.remove_entity(old);
+    host.end_undo_group();
+    Ok(new)
+}
+
 // ── Find moved files ────────────────────────────────────────────────────────
 
 const FIND_MAX_DEPTH: usize = 8;
 const FIND_MAX_FILES: usize = 50_000;
 
 /// Raster files under `root`, by lower-case file name (shallowest wins).
-fn index_folder(root: &Path, recurse: bool) -> HashMap<String, PathBuf> {
+fn index_folder(root: &Path, recurse: bool, want: fn(&str) -> bool) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
     let mut queue = VecDeque::from([(root.to_path_buf(), 0usize)]);
     let mut seen = 0usize;
@@ -2196,7 +2358,7 @@ fn index_folder(root: &Path, recurse: bool) -> HashMap<String, PathBuf> {
                     queue.push_back((path, depth + 1));
                 }
             } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if imgsize::is_raster_name(name) {
+                if want(name) {
                     out.entry(name.to_lowercase()).or_insert(path);
                 }
             }
@@ -2220,7 +2382,7 @@ fn find_in_folder(host: &mut dyn HostApi, picked: &Path, recurse: bool) {
         host.push_info(tr!("PT_FIND: tutte le immagini del disegno hanno il file al suo posto.", "PT_FIND: every image in the drawing has its file in place."));
         return;
     }
-    let index = index_folder(&root, recurse);
+    let index = index_folder(&root, recurse, imgsize::is_raster_name);
     let (mut fixed, mut not_found) = (0usize, Vec::new());
     for g in missing {
         let name = file_name_only(&g.path).to_lowercase();

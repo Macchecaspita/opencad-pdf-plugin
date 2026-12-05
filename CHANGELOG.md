@@ -25,6 +25,12 @@ del rilascio.
 - **Separa con linea** (`PT_SPLITLINE`): come sopra, ma le due parti diventano due PDF
   distinti.
 - **Porta davanti** (`PT_FRONT`), accanto a **Porta dietro** (`PT_BACK`).
+- **Converti PDF esistenti** (`PT_CONVERT`): i PDF Underlay già nel disegno (per
+  esempio inseriti con AutoCAD) diventano PDF del plugin con la stessa posizione,
+  scala, rotazione e ritaglio. Open CAD Studio legge il PDF di un Underlay solo dal
+  percorso salvato nel DWG, e se quel percorso è relativo o di un altro PC il PDF non
+  si vede; il plugin lo cerca anche nella cartella del disegno e, con **Cerca PDF in
+  cartella** (`PT_CONVERTFIND`), in una cartella scelta e nelle sue sottocartelle.
 
 ### Modificato rispetto a Raster Tools
 - **Colore trasparente** (`PT_TRANSP`) vale **solo per il PDF scelto**: prima la

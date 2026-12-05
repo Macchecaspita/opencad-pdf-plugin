@@ -14,6 +14,22 @@ fn cmd(id: &'static str, label: &'static str, svg: &'static [u8]) -> RibbonItem 
     })
 }
 
+/// A tool that opens the native file picker first; the host then dispatches
+/// `"<command> <path>"` with the path's case preserved.
+fn file_tool(id: &'static str, label: &'static str, svg: &'static [u8], title: &str, filter: &str, extensions: &[&str]) -> RibbonItem {
+    RibbonItem::LargeTool(ToolDef {
+        id,
+        label,
+        icon: IconKind::Svg(svg),
+        event: ModuleEvent::PluginFileDialog {
+            command: id.to_string(),
+            title: title.to_string(),
+            filter_name: filter.to_string(),
+            extensions: extensions.iter().map(|e| e.to_string()).collect(),
+        },
+    })
+}
+
 const CLIP: &[u8] = include_bytes!("../icons/clip.svg");
 const HOLE: &[u8] = include_bytes!("../icons/hole.svg");
 const CUT: &[u8] = include_bytes!("../icons/cut.svg");
@@ -51,7 +67,18 @@ impl CadModule for RasterModule {
             vec![
                 RibbonGroup {
                     title: tr!("Inserisci", "Insert"),
-                    tools: vec![cmd("PT_ATTACH", tr!("Inserisci PDF", "Insert PDF"), include_bytes!("../icons/pdf.svg"))],
+                    tools: vec![
+                        cmd("PT_ATTACH", tr!("Inserisci PDF", "Insert PDF"), include_bytes!("../icons/pdf.svg")),
+                        cmd("PT_CONVERT", tr!("Converti PDF esistenti", "Convert existing PDFs"), include_bytes!("../icons/convert.svg")),
+                        file_tool(
+                            "PT_CONVERTFIND",
+                            tr!("Cerca PDF in cartella", "Find PDFs in folder"),
+                            include_bytes!("../icons/find.svg"),
+                            tr!("Scegli un file qualsiasi nella cartella dove sono i PDF", "Choose any file in the folder where the PDFs are"),
+                            tr!("PDF", "PDF"),
+                            &["pdf"],
+                        ),
+                    ],
                 },
                 RibbonGroup {
                     title: tr!("Scala e posizione", "Scale and position"),

@@ -570,6 +570,50 @@ pub fn direction(a: P3, b: P3) -> Option<f64> {
     (dx.hypot(dy) > EPS).then(|| dy.atan2(dx))
 }
 
+// ── PDF underlays ───────────────────────────────────────────────────────────
+
+/// Where a PDF underlay sits: insertion, rotation (radians) and x / y
+/// scale, its unit being one page inch from the page's lower-left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnderlayPlace {
+    pub ins: P3,
+    pub rotation: f64,
+    pub sx: f64,
+    pub sy: f64,
+}
+
+impl UnderlayPlace {
+    /// Underlay units (page inches) → world, as Open CAD Studio places it.
+    pub fn to_world(&self, p: P2) -> P3 {
+        let (c, s) = (self.rotation.cos(), self.rotation.sin());
+        let (x, y) = (p[0] * self.sx, p[1] * self.sy);
+        [self.ins[0] + x * c - y * s, self.ins[1] + x * s + y * c, self.ins[2]]
+    }
+
+    /// The image frame of the page rendered to `px_w`×`px_h` pixels, the page
+    /// being `page_in` inches: insertion, u and v per pixel.
+    pub fn image_frame(&self, page_in: (f64, f64), px_w: u32, px_h: u32) -> Frame {
+        let (kx, ky) = (page_in.0 / px_w as f64, page_in.1 / px_h as f64);
+        let o = self.to_world([0.0, 0.0]);
+        let a = self.to_world([kx, 0.0]);
+        let b = self.to_world([0.0, ky]);
+        Frame { ins: o, u: sub(a, o), v: sub(b, o), w: px_w as f64, h: px_h as f64 }
+    }
+}
+
+/// An underlay clip outline (page inches; two points are a rectangle's
+/// opposite corners) in the pixels of the page rendered to `px_w`×`px_h`.
+pub fn underlay_clip_px(clip: &[P2], page_in: (f64, f64), px_w: u32, px_h: u32) -> Vec<P2> {
+    let pts: Vec<P2> = if clip.len() == 2 {
+        let (a, b) = (clip[0], clip[1]);
+        vec![a, [b[0], a[1]], b, [a[0], b[1]]]
+    } else {
+        clip.to_vec()
+    };
+    let (kx, ky) = (px_w as f64 / page_in.0, px_h as f64 / page_in.1);
+    pts.into_iter().map(|p| [p[0] * kx, p[1] * ky]).collect()
+}
+
 // ── Cutting along an open line ──────────────────────────────────────────────
 
 /// Why an open line cannot cut the picture.
@@ -1009,5 +1053,23 @@ mod tests {
         let u = [[2.0, 8.0], [2.0, 2.0], [8.0, 2.0], [8.0, 8.0], [1.0, 8.0]];
         assert_eq!(line_sides(&u, 10.0, 10.0).unwrap_err(), LineCutError::Crossing);
         assert_eq!(line_side(&[[0.0, 5.0], [10.0, 5.0]], 10.0, 10.0, [5.0, 5.0]).unwrap_err(), LineCutError::OnLine);
+    }
+
+    #[test]
+    fn underlay_to_image_frame() {
+        // an A4-ish page 8×10 in, scale 50, turned 90°, at (100, 200)
+        let u = UnderlayPlace { ins: [100.0, 200.0, 0.0], rotation: std::f64::consts::FRAC_PI_2, sx: 50.0, sy: 50.0 };
+        let f = u.image_frame((8.0, 10.0), 1600, 2000);
+        // the page corners land where the underlay's do
+        for (px, local) in [([0.0, 0.0], [0.0, 0.0]), ([1600.0, 0.0], [8.0, 0.0]), ([1600.0, 2000.0], [8.0, 10.0])] {
+            let (a, b) = (f.to_world(px), u.to_world(local));
+            assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "{a:?} {b:?}");
+        }
+        // 8 in × 50 = 400 units wide, pointing up after 90°
+        let c = f.to_world([1600.0, 0.0]);
+        assert!((c[0] - 100.0).abs() < 1e-9 && (c[1] - 600.0).abs() < 1e-9);
+        // a clip rectangle given by two corners, in pixels
+        let clip = underlay_clip_px(&[[1.0, 2.0], [3.0, 4.0]], (8.0, 10.0), 1600, 2000);
+        assert_eq!(clip, vec![[200.0, 400.0], [600.0, 400.0], [600.0, 800.0], [200.0, 800.0]]);
     }
 }
