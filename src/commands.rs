@@ -1358,11 +1358,14 @@ fn transp_apply(host: &mut dyn HostApi, args: &[&str]) {
         return;
     }
     let out_s = out.to_string_lossy().to_string();
-    let mut targets = images_showing(host, &path);
-    if !targets.contains(&h) {
-        targets.push(h);
-    }
-    let groups = groups_for(host, Some(&targets));
+    // only the chosen PDF: other images showing the same file keep theirs
+    let groups = groups_for(host, Some(&[h]))
+        .into_iter()
+        .map(|mut g| {
+            g.images.retain(|i| i.common.handle == h);
+            g
+        })
+        .collect::<Vec<_>>();
     let mut done = 0;
     for g in groups {
         done += relink_group(host, g, &out_s, Some((w, hh)), "PT_TRANSP", true);
@@ -1396,24 +1399,6 @@ fn transp_apply(host: &mut dyn HostApi, args: &[&str]) {
              Copy saved: {name} (the original is unchanged)."
         )
     ));
-}
-
-/// Every image whose file resolves to `path` — copies inserted several
-/// times may each have their own definition, and an opaque copy stacked on
-/// the same spot would hide the transparency.
-fn images_showing(host: &dyn HostApi, path: &Path) -> Vec<Handle> {
-    let dir = dwg_dir(host);
-    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").replace("\\.\\", "\\").to_lowercase();
-    let want = norm(path);
-    host.document()
-        .entities()
-        .filter_map(|e| match e {
-            EntityType::RasterImage(i) => Some(i),
-            _ => None,
-        })
-        .filter(|i| resolve(&i.file_path, dir.as_deref()).is_some_and(|p| norm(&p) == want))
-        .map(|i| i.common.handle)
-        .collect()
 }
 
 /// Turn transparency off (the copy keeps its colours, so the picture shows
@@ -1948,7 +1933,6 @@ pub fn size_apply(host: &mut dyn HostApi, args: &[&str]) {
 /// One image file reference: the definition (when the drawing has one) and
 /// every image entity drawn from it.
 struct Group {
-    def_name: Option<String>,
     images: Vec<RasterImage>,
     path: String,
 }
@@ -1987,7 +1971,7 @@ fn groups_for(host: &dyn HostApi, targets: Option<&[Handle]>) -> Vec<Group> {
                 Some(ObjectType::ImageDefinition(d)) => Some(d.file_name.clone()),
                 _ => None,
             });
-            Group { path: def_name.clone().unwrap_or_else(|| img.file_path.clone()), def_name, images: Vec::new() }
+            Group { path: def_name.unwrap_or_else(|| img.file_path.clone()), images: Vec::new() }
         });
         g.images.push(img);
     }
@@ -2023,10 +2007,9 @@ fn relink(host: &mut dyn HostApi, targets: &[Handle], new_path: &str) {
     host.push_info(&tr!(format!("PT_PATH: {total} immagine/i collegata/e a \"{new_path}\"."), format!("PT_PATH: {total} image(s) linked to \"{new_path}\".")));
 }
 
-/// Point every image of `g` at `new_path`, keeping each one's world width
-/// (and pixel aspect) when the new file's pixel count differs, then move the
-/// shared definition so the change is saved with the drawing. Returns the
-/// number of images updated.
+/// Show `new_path` on every image of `g`, keeping each one's world width
+/// (and pixel aspect) when the new file's pixel count differs. Returns the
+/// number of images updated. See [`replace_image`].
 /// `transparent`: also turn the images' transparency on (`PT_TRANSP`).
 fn relink_group(
     host: &mut dyn HostApi,
@@ -2037,57 +2020,74 @@ fn relink_group(
     transparent: bool,
 ) -> usize {
     let mut done = 0;
+    let mut fresh = Vec::new();
     host.begin_undo_group(label);
-    for mut img in g.images {
-        img.file_path = new_path.to_string();
-        if transparent {
-            img.flags |= ImageDisplayFlags::TRANSPARENCY_ON;
-        }
-        if let Some((nw, nh)) = dims {
-            let (ow, oh) = (img.size.x, img.size.y);
-            let (nw, nh) = (nw as f64, nh as f64);
-            if nw > 0.0 && nh > 0.0 && ow > 0.0 && oh > 0.0 && (nw != ow || nh != oh) {
-                let k = ow / nw;
-                img.u_vector = img.u_vector * k;
-                img.v_vector = img.v_vector * k;
-                img.size = Vector2::new(nw, nh);
-                let verts = geom::rescale_clip(&clip_verts(&img), ow, oh, nw, nh);
-                img.clip_boundary.vertices = verts.into_iter().map(|p| Vector2::new(p[0], p[1])).collect();
-            }
-        }
-        if host.update_entity(EntityType::RasterImage(img)) {
+    for img in g.images {
+        if let Some(h) = replace_image(host, img, new_path, dims, transparent) {
+            fresh.push(h);
             done += 1;
         }
     }
     host.end_undo_group();
     if done > 0 {
         host.set_dirty();
-    }
-
-    // The path saved in the DWG lives on the image definition. The host's
-    // reference manager rewrites it; it matches definitions by file name,
-    // with `?` standing for each space.
-    match g.def_name {
-        Some(def) => {
-            let pattern = file_name_only(&def).replace(' ', "?");
-            if pattern.is_empty() || !host.execute_command(&format!("XREF Path {pattern} {new_path}")) {
-                host.push_info(&tr!(
-                    format!(
-                        "PT_PATH: immagine aggiornata a video. Per salvare il nuovo percorso nel file \
-                         esegui:  XREF Path {pattern} {new_path}"
-                    ),
-                    format!(
-                        "PT_PATH: image updated on screen. To save the new path in the file \
-                         run:  XREF Path {pattern} {new_path}"
-                    )
-                ));
-            }
-        }
-        None => host.push_info(
-            tr!("PT_PATH: l'immagine non ha una definizione nel disegno; il percorso è aggiornato sull'entità.", "PT_PATH: the image has no definition in the drawing; the path is updated on the entity."),
-        ),
+        let _ = host.set_selection(&fresh);
     }
     done
+}
+
+/// Open CAD Studio fixes an image's file when it is created (the image
+/// definition owns it), so an image is shown from another file by a new
+/// image entity: same placement, clip, layer and properties, a definition of
+/// its own, put in the old one's place in the draw order; the old entity is
+/// then erased. Nothing else that shows the old file changes — this is what
+/// keeps a colour made transparent on one PDF off all the others.
+/// Run inside an undo group. Returns the new handle.
+fn replace_image(
+    host: &mut dyn HostApi,
+    old: RasterImage,
+    new_path: &str,
+    dims: Option<(u32, u32)>,
+    transparent: bool,
+) -> Option<Handle> {
+    let old_handle = old.common.handle;
+    let mut img = old;
+    img.file_path = new_path.to_string();
+    img.definition_handle = None;
+    img.definition_reactor_handle = None;
+    img.common.handle = Handle::NULL;
+    img.common.reactors.clear();
+    img.common.xdictionary_handle = None;
+    if transparent {
+        img.flags |= ImageDisplayFlags::TRANSPARENCY_ON;
+    }
+    if let Some((nw, nh)) = dims {
+        let (ow, oh) = (img.size.x, img.size.y);
+        let (nw, nh) = (nw as f64, nh as f64);
+        if nw > 0.0 && nh > 0.0 && ow > 0.0 && oh > 0.0 && (nw != ow || nh != oh) {
+            let k = ow / nw;
+            img.u_vector = img.u_vector * k;
+            img.v_vector = img.v_vector * k;
+            img.size = Vector2::new(nw, nh);
+            let verts = geom::rescale_clip(&clip_verts(&img), ow, oh, nw, nh);
+            img.clip_boundary.vertices = verts.into_iter().map(|p| Vector2::new(p[0], p[1])).collect();
+        }
+    }
+    let h = host.add_entity(EntityType::RasterImage(img));
+    if h.is_null() {
+        host.push_error(&tr!(
+            format!("Il CAD non ha accettato la nuova immagine \"{}\" (layer bloccato?).", file_name_only(new_path)),
+            format!("The CAD did not accept the new image \"{}\" (locked layer?).", file_name_only(new_path))
+        ));
+        return None;
+    }
+    // same place in the draw order as the image it replaces
+    let placed = host.set_selection(&[h]).is_ok() && host.execute_command(&format!("DRAWORDER ABOVE {}", hex(old_handle)));
+    if !placed {
+        crate::diag::log(&format!("  DRAWORDER ABOVE {} refused", hex(old_handle)));
+    }
+    host.remove_entity(old_handle);
+    Some(h)
 }
 
 // ── Find moved files ────────────────────────────────────────────────────────
