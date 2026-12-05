@@ -2217,6 +2217,71 @@ fn pdf_underlays(host: &dyn HostApi, only: &[Handle]) -> Vec<(Underlay, String, 
 }
 
 
+/// PDF underlays some CAD programs save under the class name PDFREFERENCE
+/// instead of PDFUNDERLAY. Open CAD Studio's reader keeps them as unknown
+/// objects, so it neither draws them nor gives the plugin their placement.
+/// Their data is read here from the saved drawing file and decoded with the
+/// reader's own underlay decoder. Returns the underlays (same handle and
+/// properties as the unknown objects), or why they cannot be read.
+fn pdfreference_underlays(host: &dyn HostApi, only: &[Handle]) -> Result<Vec<(Underlay, String, usize)>, String> {
+    use codec::io::dwg::dwg_stream_readers::object_reader::{entities as dwg_entities, DwgObjectReader};
+    let doc = host.document();
+    let wanted: Vec<(Handle, codec::entities::EntityCommon)> = doc
+        .entities()
+        .filter_map(|e| match e {
+            EntityType::Unknown(u) if u.dxf_name.eq_ignore_ascii_case("PDFREFERENCE") => Some((u.common.handle, u.common.clone())),
+            _ => None,
+        })
+        .filter(|(h, _)| only.is_empty() || only.contains(h))
+        .collect();
+    // The CAD may not hand unknown objects to plugins at all: then the saved
+    // DWG file is searched for them anyway.
+    let path = host.document_path(host.tab_id()).filter(|p| p.is_file());
+    let is_dwg = path.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dwg")));
+    if wanted.is_empty() && !is_dwg {
+        return Ok(Vec::new());
+    }
+    let path = path.ok_or_else(|| {
+        tr!("salva prima il disegno su disco: i dati del PDF si leggono dal file DWG", "save the drawing first: the PDF data is read from the DWG file").to_string()
+    })?;
+    let file_doc = codec::io::dwg::DwgReader::from_file(&path)
+        .and_then(|mut r| r.read())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = Vec::new();
+    for e in file_doc.entities() {
+        let EntityType::Unknown(raw) = e else { continue };
+        if !raw.dxf_name.eq_ignore_ascii_case("PDFREFERENCE") || !(only.is_empty() || only.contains(&raw.common.handle)) {
+            continue;
+        }
+        let common = wanted.iter().find(|(h, _)| *h == raw.common.handle).map(|(_, c)| c).unwrap_or(&raw.common);
+        let (Some(bytes), Some(ver)) = (raw.raw_dwg_data.as_ref(), raw.dwg_source_version) else { continue };
+        let Ok(reader) = DwgObjectReader::new(Vec::new(), ver, Default::default()) else { continue };
+        let Ok((tc, mut r)) = reader.read_raw_record(bytes, raw.dwg_handle_bits) else { continue };
+        let _ = reader.read_common_entity_data(&mut r, tc);
+        let d = dwg_entities::read_underlay(&mut r);
+        let mut u = Underlay::new(UnderlayType::Pdf);
+        u.common = common.clone();
+        u.normal = d.normal;
+        u.insertion_point = d.insertion_point;
+        u.rotation = d.rotation;
+        u.x_scale = d.x_scale;
+        u.y_scale = d.y_scale;
+        u.z_scale = d.z_scale;
+        u.flags = UnderlayDisplayFlags::from_bits_truncate(d.flags);
+        u.clip_inverted = u.flags.contains(UnderlayDisplayFlags::CLIP_INSIDE);
+        u.contrast = d.contrast;
+        u.fade = d.fade;
+        u.definition_handle = Handle::new(d.definition_handle);
+        u.clip_boundary_vertices = d.clip_boundary_vertices;
+        let def = doc.objects.get(&u.definition_handle).or_else(|| file_doc.objects.get(&u.definition_handle));
+        if let Some(ObjectType::UnderlayDefinition(def)) = def {
+            let page = def.page_name.trim().parse::<usize>().ok().filter(|p| *p >= 1).unwrap_or(1);
+            out.push((u, def.file_path.clone(), page));
+        }
+    }
+    Ok(out)
+}
+
 /// What the drawing holds, for PT_CONVERT's report: entity types with their
 /// count, underlays with their type and whether their definition is found,
 /// and the file of every raster image.
@@ -2270,6 +2335,18 @@ fn convert_underlays(host: &mut dyn HostApi, folder: Option<&Path>) {
     let mut list = pdf_underlays(host, &sel);
     if list.is_empty() && !sel.is_empty() {
         list = pdf_underlays(host, &[]);
+    }
+    // PDFs saved as PDFREFERENCE: unknown to the CAD, decoded from the file
+    let mut refs = pdfreference_underlays(host, &sel);
+    if matches!(&refs, Ok(r) if r.is_empty()) && !sel.is_empty() {
+        refs = pdfreference_underlays(host, &[]);
+    }
+    match refs {
+        Ok(r) => list.extend(r),
+        Err(e) => host.push_error(&tr!(
+            format!("PT_CONVERT: il disegno contiene PDF che Open CAD Studio non riconosce (PDFREFERENCE), ma non riesco a leggerli: {e}"),
+            format!("PT_CONVERT: the drawing has PDFs Open CAD Studio does not recognise (PDFREFERENCE), but they cannot be read: {e}")
+        )),
     }
     if list.is_empty() {
         let seen = drawing_summary(host);

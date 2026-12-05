@@ -31,6 +31,9 @@ del rilascio.
   percorso salvato nel DWG, e se quel percorso è relativo o di un altro PC il PDF non
   si vede; il plugin lo cerca anche nella cartella del disegno e, con **Cerca PDF in
   cartella** (`PT_CONVERTFIND`), in una cartella scelta e nelle sue sottocartelle.
+  Converte anche i PDF salvati con il nome di classe **PDFREFERENCE** (usato da
+  alcuni programmi CAD al posto di PDFUNDERLAY), che Open CAD Studio scarta come
+  oggetti sconosciuti e non mostra: i loro dati vengono letti dal file DWG.
 
 ### Modificato rispetto a Raster Tools
 - **Colore trasparente** (`PT_TRANSP`) vale **solo per il PDF scelto**: prima la
