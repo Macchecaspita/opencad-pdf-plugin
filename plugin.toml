@@ -1,0 +1,16 @@
+[plugin]
+id = "opencad.pdftools"
+name = "PDF Tools"
+version = "0.1.0"
+description = "PDF pages as images: insert, scale, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF only, bring to front or send behind. English and Italian."
+author = "Macchecaspita"
+license = "GPL-3.0-only"
+repository = "Macchecaspita/opencad-pdf-plugin"
+
+[opencad]
+# Must match API_VERSION exported by the linked ocs_plugin_api.
+# Open CAD Studio v2026.48 uses API 33.
+api_version = 33
+ribbon_order = 61
+command_prefixes = ["PT_"]
+xdata_apps = []
