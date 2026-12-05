@@ -118,7 +118,10 @@ impl CadModule for RasterModule {
                 },
                 RibbonGroup {
                     title: tr!("Aiuto", "Help"),
-                    tools: vec![cmd("PT_GUIDE", tr!("Guida", "Guide"), include_bytes!("../icons/guide.svg"))],
+                    tools: vec![
+                        cmd("PT_GUIDE", tr!("Guida", "Guide"), include_bytes!("../icons/guide.svg")),
+                        cmd("PT_MANUAL", tr!("Manuale PDF", "PDF manual"), include_bytes!("../icons/manual.svg")),
+                    ],
                 },
             ]
         })

@@ -1,13 +1,13 @@
-//! Interface language: English by default, Italian when Open CAD Studio runs
-//! in Italian.
+//! Interface language: Italian, English, Spanish, French, German and
+//! Portuguese, following Open CAD Studio's setting; English otherwise.
 //!
 //! The host does not pass its UI language to plugins, so it is read from the
 //! host's own settings file, `<config>/OpenCADStudio/settings.json`, key
 //! `settings.language` (`"it-IT"`, `"en-US"`, … or `"system"`). With
 //! `"system"` (or no file) the operating system's locale decides. Any
-//! language other than Italian gets English.
+//! other language gets English.
 //!
-//! `PT_LANG IT|EN|AUTO` overrides the choice; the override is kept in
+//! `PT_LANG <code>|AUTO` (`it`, `en`, `es`, `fr`, `de`, `pt`) overrides the choice; the override is kept in
 //! `<config>/OpenCADStudio/pdftools-lang.txt`. The ribbon is built once
 //! when the plugin loads, so its labels follow a change after a restart;
 //! messages and prompts follow it at once.
@@ -15,36 +15,78 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Pick the Italian or the English form. Both arms are expressions, so
-/// `format!` works in either and only the chosen one is evaluated.
+/// Pick the form for the current language: `tr!(it, en)`.
+/// Both forms are expressions, so `format!` works in each and only the
+/// chosen one is evaluated. The other four languages come from
+/// `i18n/<code>.json` at build time (see the `tr_macro` crate); a sentence
+/// (or a literal) not translated there stays in English.
 #[macro_export]
 macro_rules! tr {
-    ($it:expr, $en:expr $(,)?) => {
-        if $crate::i18n::italian() {
-            $it
-        } else {
-            $en
-        }
+    ($($t:tt)*) => {
+        $crate::i18n::tr_impl!($($t)*)
     };
 }
+
+#[doc(hidden)]
+pub use tr_macro::tr_impl;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     It,
     En,
+    Es,
+    Fr,
+    De,
+    Pt,
+}
+
+pub const ALL: [Lang; 6] = [Lang::It, Lang::En, Lang::Es, Lang::Fr, Lang::De, Lang::Pt];
+
+impl Lang {
+    /// Code, as typed after `PT_LANG` and kept in the override file.
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::It => "it",
+            Lang::En => "en",
+            Lang::Es => "es",
+            Lang::Fr => "fr",
+            Lang::De => "de",
+            Lang::Pt => "pt",
+        }
+    }
+
+    /// The language's own name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::It => "italiano",
+            Lang::En => "English",
+            Lang::Es => "español",
+            Lang::Fr => "français",
+            Lang::De => "Deutsch",
+            Lang::Pt => "português",
+        }
+    }
+
+    fn id(self) -> u8 {
+        ALL.iter().position(|&l| l == self).unwrap() as u8 + 1
+    }
+
+    /// From a tag such as `"it"`, `"pt-BR"`, `"fr_CH.UTF-8"`.
+    pub fn from_tag(tag: &str) -> Option<Lang> {
+        let t = tag.trim().to_ascii_lowercase().replace('_', "-");
+        let lang = t.split(['-', '.', '@']).next().unwrap_or("");
+        ALL.into_iter().find(|l| l.code() == lang)
+    }
 }
 
 /// The user's explicit choice from `PT_LANG`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Auto,
-    It,
-    En,
+    Fixed(Lang),
 }
 
 const UNSET: u8 = 0;
-const IT: u8 = 1;
-const EN: u8 = 2;
 
 /// Resolved language, cached until [`refresh`].
 static CURRENT: AtomicU8 = AtomicU8::new(UNSET);
@@ -54,11 +96,17 @@ pub fn italian() -> bool {
     current() == Lang::It
 }
 
+/// Whether numbers are written with a decimal comma (as is usual in the
+/// language) rather than a point.
+pub fn decimal_comma() -> bool {
+    current() != Lang::En
+}
+
 pub fn current() -> Lang {
-    match CURRENT.load(Ordering::Relaxed) {
-        IT => Lang::It,
-        EN => Lang::En,
-        _ => {
+    let v = CURRENT.load(Ordering::Relaxed);
+    match ALL.get((v as usize).wrapping_sub(1)) {
+        Some(&l) => l,
+        None => {
             let l = resolve();
             store(l);
             l
@@ -72,8 +120,14 @@ pub fn refresh() {
     store(resolve());
 }
 
+/// Use this language until the next [`refresh`] (tests).
+#[doc(hidden)]
+pub fn force(l: Lang) {
+    store(l);
+}
+
 fn store(l: Lang) {
-    CURRENT.store(if l == Lang::It { IT } else { EN }, Ordering::Relaxed);
+    CURRENT.store(l.id(), Ordering::Relaxed);
 }
 
 /// The current choice and the language it leads to.
@@ -89,11 +143,11 @@ pub fn set_choice(c: Choice) -> std::io::Result<()> {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}
         },
-        Choice::It | Choice::En => {
+        Choice::Fixed(l) => {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(&path, if c == Choice::It { "it\n" } else { "en\n" })?;
+            std::fs::write(&path, format!("{}\n", l.code()))?;
         }
     }
     refresh();
@@ -102,22 +156,17 @@ pub fn set_choice(c: Choice) -> std::io::Result<()> {
 
 fn resolve() -> Lang {
     match read_choice() {
-        Choice::It => Lang::It,
-        Choice::En => Lang::En,
+        Choice::Fixed(l) => l,
         Choice::Auto => {
             let tag = host_language().filter(|t| !t.eq_ignore_ascii_case("system")).or_else(os_locale);
-            match tag {
-                Some(t) if is_italian_tag(&t) => Lang::It,
-                _ => Lang::En,
-            }
+            tag.and_then(|t| Lang::from_tag(&t)).unwrap_or(Lang::En)
         }
     }
 }
 
 /// `"it"`, `"it-IT"`, `"it_CH.UTF-8"`, … — but not `"ita"`-less strings.
 pub fn is_italian_tag(tag: &str) -> bool {
-    let t = tag.trim().to_ascii_lowercase();
-    t == "it" || t.starts_with("it-") || t.starts_with("it_") || t.starts_with("it.")
+    Lang::from_tag(tag) == Some(Lang::It)
 }
 
 /// Open CAD Studio's per-user config folder (same rules as the host).
@@ -154,12 +203,17 @@ fn read_choice() -> Choice {
 }
 
 pub fn parse_choice(s: &str) -> Option<Choice> {
-    match s.trim().to_ascii_uppercase().as_str() {
-        "IT" | "ITA" | "ITALIANO" | "ITALIAN" => Some(Choice::It),
-        "EN" | "ENG" | "ENGLISH" | "INGLESE" => Some(Choice::En),
-        "AUTO" | "" => Some(Choice::Auto),
-        _ => None,
-    }
+    let l = match s.trim().to_lowercase().as_str() {
+        "auto" | "" => return Some(Choice::Auto),
+        "it" | "ita" | "italiano" | "italian" => Lang::It,
+        "en" | "eng" | "english" | "inglese" => Lang::En,
+        "es" | "spa" | "español" | "espanol" | "spanish" | "spagnolo" => Lang::Es,
+        "fr" | "fra" | "français" | "francais" | "french" | "francese" => Lang::Fr,
+        "pt" | "por" | "português" | "portugues" | "portuguese" | "portoghese" => Lang::Pt,
+        "de" | "deu" | "deutsch" | "german" | "tedesco" => Lang::De,
+        other => return Lang::from_tag(other).map(Choice::Fixed),
+    };
+    Some(Choice::Fixed(l))
 }
 
 /// `settings.language` from the host's settings.json.
@@ -210,6 +264,15 @@ mod tests {
         for t in ["en-US", "de-DE", "system", "", "iterate"] {
             assert!(!is_italian_tag(t), "{t}");
         }
+        assert_eq!(Lang::from_tag("pt-BR"), Some(Lang::Pt));
+        assert_eq!(Lang::from_tag("fr-CA"), Some(Lang::Fr));
+        assert_eq!(Lang::from_tag("es-419"), Some(Lang::Es));
+        assert_eq!(Lang::from_tag("de-DE"), Some(Lang::De));
+        assert_eq!(Lang::from_tag("ru-RU"), None);
+        assert_eq!(Lang::from_tag("xx-YY"), None);
+        for l in ALL {
+            assert_eq!(ALL[l.id() as usize - 1], l);
+        }
     }
 
     #[test]
@@ -223,8 +286,10 @@ mod tests {
 
     #[test]
     fn choices() {
-        assert_eq!(parse_choice("it"), Some(Choice::It));
-        assert_eq!(parse_choice(" English\n"), Some(Choice::En));
+        assert_eq!(parse_choice("it"), Some(Choice::Fixed(Lang::It)));
+        assert_eq!(parse_choice(" English\n"), Some(Choice::Fixed(Lang::En)));
+        assert_eq!(parse_choice("DE"), Some(Choice::Fixed(Lang::De)));
+        assert_eq!(parse_choice("Português"), Some(Choice::Fixed(Lang::Pt)));
         assert_eq!(parse_choice("auto"), Some(Choice::Auto));
         assert_eq!(parse_choice("klingon"), None);
     }

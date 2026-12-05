@@ -12,6 +12,16 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.2.0] - 2026-12-05
+
+### Aggiunto
+- **Sei lingue**: italiano, inglese, spagnolo, francese, tedesco e portoghese,
+  secondo la lingua di Open CAD Studio (inglese per le altre). `PT_LANG` accetta
+  `AUTO|IT|EN|ES|FR|DE|PT`. Le traduzioni sono in `i18n/<lingua>.json`.
+- **Manuale PDF** (`PT_MANUAL`, pulsante nel gruppo Aiuto): apre il manuale d'uso
+  nella lingua del programma. I manuali, uno per lingua, sono in
+  `docs/manual_<lingua>.pdf` e si rigenerano con `scripts/manuals.ps1`.
+
 ## [0.1.0] - 2026-12-05
 
 ### Aggiunto

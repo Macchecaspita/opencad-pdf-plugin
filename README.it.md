@@ -26,9 +26,12 @@ aggiunge la scheda **PDF** per lavorare con i file PDF nei disegni DWG/DXF:
 - **portarla davanti o dietro**, per vedere attraverso le parti trasparenti il PDF
   che sta sotto.
 
-L'interfaccia è in **inglese**, oppure in **italiano** quando Open CAD Studio è in
-italiano. `PT_LANG IT|EN|AUTO` forza una lingua. Nel CAD, il pulsante **Guida**
-della scheda PDF mostra una breve guida; `PT_HELP` riepiloga i comandi.
+L'interfaccia è in **italiano, inglese, spagnolo, francese, tedesco o portoghese**,
+secondo la lingua di Open CAD Studio (inglese per le altre).
+`PT_LANG AUTO|IT|EN|ES|FR|DE|PT` forza una lingua. Nel CAD, il pulsante **Guida**
+della scheda PDF mostra una breve guida, **Manuale PDF** (`PT_MANUAL`) apre il manuale
+d'uso nella stessa lingua e `PT_HELP` riepiloga i comandi. I manuali sono anche in
+[`docs/`](docs) (`manual_<lingua>.pdf`).
 
 ## Uso rapido
 

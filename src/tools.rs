@@ -989,27 +989,27 @@ fn get_path(m: &HashMap<String, DialogValue>, id: &str) -> Option<String> {
 
 // ── PT_SIZE dialog ──────────────────────────────────────────────────────────
 
-/// Choice lists: (code sent to the apply command, Italian label, English label).
-type Options = &'static [(&'static str, &'static str, &'static str)];
+/// Choice lists: (code sent to the apply command, label in the interface language).
+type Options = &'static [(&'static str, fn() -> &'static str)];
 
 fn labels(opts: Options) -> Vec<&'static str> {
-    opts.iter().map(|o| tr!(o.1, o.2)).collect()
+    opts.iter().map(|o| (o.1)()).collect()
 }
 
 const SIZE_MODES: Options = &[
-    ("W", "Larghezza (proporzionale)", "Width (proportional)"),
-    ("H", "Altezza (proporzionale)", "Height (proportional)"),
-    ("WH", "Larghezza e altezza (libere)", "Width and height (free)"),
-    ("F", "Fattore di scala", "Scale factor"),
-    ("DPI", "Risoluzione di stampa (DPI)", "Print resolution (DPI)"),
+    ("W", || tr!("Larghezza (proporzionale)", "Width (proportional)")),
+    ("H", || tr!("Altezza (proporzionale)", "Height (proportional)")),
+    ("WH", || tr!("Larghezza e altezza (libere)", "Width and height (free)")),
+    ("F", || tr!("Fattore di scala", "Scale factor")),
+    ("DPI", || tr!("Risoluzione di stampa (DPI)", "Print resolution (DPI)")),
 ];
 pub const UNITS: Options = &[
-    ("MM", "millimetri", "millimetres"),
-    ("CM", "centimetri", "centimetres"),
-    ("M", "metri", "metres"),
-    ("IN", "pollici", "inches"),
+    ("MM", || tr!("millimetri", "millimetres")),
+    ("CM", || tr!("centimetri", "centimetres")),
+    ("M", || tr!("metri", "metres")),
+    ("IN", || tr!("pollici", "inches")),
 ];
-const ANCHORS: Options = &[("BL", "Angolo in basso a sinistra", "Bottom-left corner"), ("CTR", "Centro", "Centre")];
+const ANCHORS: Options = &[("BL", || tr!("Angolo in basso a sinistra", "Bottom-left corner")), ("CTR", || tr!("Centro", "Centre"))];
 
 pub struct SizeDialog {
     handles: Vec<Handle>,
@@ -1232,10 +1232,10 @@ impl InteractiveCommand for FindDialog {
 // ── PT_ATTACH: insert a PDF page (or a raster image) ───────────────────────
 
 const ATTACH_MODES: Options = &[
-    ("DPI", "Dimensioni reali: scala del disegno nel PDF 1:N", "Real size: scale of the drawing in the PDF 1:N"),
-    ("SCREEN", "Indica sullo schermo (punto e angolo opposto)", "Specify on screen (point and opposite corner)"),
-    ("WIDTH", "Larghezza nel disegno", "Width in the drawing"),
-    ("PIXEL", "1 pixel = 1 unità di disegno", "1 pixel = 1 drawing unit"),
+    ("DPI", || tr!("Dimensioni reali: scala del disegno nel PDF 1:N", "Real size: scale of the drawing in the PDF 1:N")),
+    ("SCREEN", || tr!("Indica sullo schermo (punto e angolo opposto)", "Specify on screen (point and opposite corner)")),
+    ("WIDTH", || tr!("Larghezza nel disegno", "Width in the drawing")),
+    ("PIXEL", || tr!("1 pixel = 1 unità di disegno", "1 pixel = 1 drawing unit")),
 ];
 
 pub struct AttachDialog {
@@ -2062,35 +2062,80 @@ impl InteractiveCommand for PurgeDialog {
 
 // ── PT_GUIDE ────────────────────────────────────────────────────────────────
 
-/// The guide's sections: (title, text), Italian and English.
+/// The guide's sections: (title, text) in the interface language.
 pub fn guide_sections() -> Vec<(&'static str, &'static str)> {
-    if crate::i18n::italian() {
-        vec![
-            ("Inserisci PDF", "Scegli il PDF, la pagina e la risoluzione di lettura (0 = automatica). Funziona con disegni vettoriali, testi e scansioni. Dimensioni reali: indica la scala del disegno nel PDF (es. 1:100) e le unità del disegno, e la tavola entra nelle sue misure vere. Ogni PDF inserito diventa un PNG suo accanto al PDF, sul layer PDF, dietro al disegno."),
-            ("Converti PDF esistenti", "Per i PDF già nel disegno come PDF Underlay (per esempio messi con AutoCAD), anche quando Open CAD Studio non li mostra perché il percorso salvato non porta al file. Li trasforma in PDF del plugin nella stessa posizione, scala, rotazione e ritaglio; il PDF viene cercato al percorso salvato e nella cartella del disegno. Se manca ancora, Cerca PDF in cartella: scegli un file nella cartella dove sono i PDF. Ctrl+Z annulla."),
-            ("Scala / dimensioni", "Scala il PDF con un fattore che calcoli tu (es. 0,5 o 2,37), oppure a larghezza, altezza o DPI esatti. Trascina: a occhio tenendo fermo un angolo. Allinea 2 punti: sposta, ruota e scala portando due punti del PDF sui punti giusti."),
-            ("Taglia con linea", "Clic sul PDF, poi i punti della linea di taglio (anche spezzata, non serve chiuderla né arrivare ai bordi: viene prolungata da lato a lato) e Invio; oppure seleziona una linea o polilinea aperta già disegnata. Poi clicca la parte da tenere: l'altra sparisce."),
-            ("Separa con linea", "Come Taglia con linea, ma le due parti restano entrambe, come due PDF distinti: la parte cliccata diventa un PDF nuovo che puoi spostare."),
-            ("Ritaglia / Foro / Separa pezzo", "Con un rettangolo (due angoli), un poligono a clic o una polilinea chiusa / cerchio / ellisse: tiene l'interno, lo nasconde o lo stacca in un PDF nuovo. Togli ritaglio annulla."),
-            ("Colore trasparente", "Clic sul PDF, poi sul colore da togliere (il bianco della carta, un rosso…). La trasparenza vale SOLO per il PDF scelto: gli altri PDF non cambiano, anche se vengono dallo stesso file. Tolleranza per i colori simili; \"Solo l'area\" toglie solo la zona collegata al punto. Si può ripetere per togliere più colori. Togli trasparenza la spegne."),
-            ("Vedere un PDF sotto l'altro", "Rendi trasparente lo sfondo del PDF che sta sopra, poi usa Porta davanti / Porta dietro per scegliere quale sta sopra: attraverso le parti trasparenti si vede quello sotto."),
-            ("Elenco / Pulisci copie", "Elenco: PDF e immagini con percorso, pixel, dimensioni e stato del file. Pulisci copie: sposta in una sottocartella le copie trasparenti non più usate."),
-            ("Altro", "Ogni comando si annulla con Ctrl+Z. Comandi da tastiera: PT_HELP (riepilogo), PT_PATH / PT_FIND (file spostati), PT_LANG IT|EN|AUTO, PT_DIAG ON|OFF. Progetto amatoriale, senza garanzia: tieni una copia dei disegni."),
-        ]
-    } else {
-        vec![
-            ("Insert PDF", "Choose the PDF, the page and the reading resolution (0 = automatic). Works with vector drawings, text and scans. Real size: give the drawing's scale in the PDF (e.g. 1:100) and the drawing units, and the sheet comes in at its true size. Every PDF inserted becomes a PNG of its own next to the PDF, on layer PDF, behind the drawing."),
-            ("Convert existing PDFs", "For PDFs already in the drawing as PDF underlays (e.g. placed with AutoCAD), even when Open CAD Studio does not show them because the stored path does not lead to the file. Turns them into plugin PDFs in the same place, scale, rotation and clip; the PDF is looked for at the stored path and in the drawing's folder. If still missing, Find PDFs in folder: pick a file in the folder where the PDFs are. Ctrl+Z undoes."),
-            ("Scale / size", "Scale the PDF by a factor you work out (e.g. 0.5 or 2.37), or to an exact width, height or DPI. Drag: by eye keeping a corner fixed. Align 2 points: move, turn and scale by bringing two points of the PDF onto the right spots."),
-            ("Cut with line", "Click the PDF, then the points of the cut line (it may bend; it need not be closed nor reach the edges: it is extended from side to side) and Enter; or select a line or open polyline already drawn. Then click the part to keep: the other one disappears."),
-            ("Split with line", "Like Cut with line, but both parts stay, as two separate PDFs: the part clicked becomes a new PDF you can move."),
-            ("Clip / Hole / Split piece", "With a rectangle (two corners), a polygon by clicks or a closed polyline / circle / ellipse: keeps the inside, hides it or splits it off into a new PDF. Remove clip undoes it."),
-            ("Transparent colour", "Click the PDF, then the colour to drop (the paper's white, a red…). Transparency applies to the chosen PDF ONLY: other PDFs do not change, even when they come from the same file. Tolerance for similar colours; \"Area only\" drops just the region connected to the point. Repeat to drop more colours. Transparency off turns it off."),
-            ("Seeing one PDF under another", "Make the background of the PDF on top transparent, then use Bring to front / Send behind to choose which one is on top: the one below shows through the transparent parts."),
-            ("List / Clean up copies", "List: PDFs and images with path, pixels, size and file status. Clean up copies: moves unused transparent copies to a subfolder."),
-            ("More", "Every command undoes with Ctrl+Z. Typed commands: PT_HELP (summary), PT_PATH / PT_FIND (moved files), PT_LANG IT|EN|AUTO, PT_DIAG ON|OFF. Hobby project, no warranty: keep a copy of your drawings."),
-        ]
-    }
+    vec![
+        (
+            tr!("Inserisci PDF", "Insert PDF"),
+            tr!(
+                "Scegli il PDF, la pagina e la risoluzione di lettura (0 = automatica). Funziona con disegni vettoriali, testi e scansioni. Dimensioni reali: indica la scala del disegno nel PDF (es. 1:100) e le unità del disegno, e la tavola entra nelle sue misure vere. Ogni PDF inserito diventa un PNG suo accanto al PDF, sul layer PDF, dietro al disegno.",
+                "Choose the PDF, the page and the reading resolution (0 = automatic). Works with vector drawings, text and scans. Real size: give the drawing's scale in the PDF (e.g. 1:100) and the drawing units, and the sheet comes in at its true size. Every PDF inserted becomes a PNG of its own next to the PDF, on layer PDF, behind the drawing."
+            ),
+        ),
+        (
+            tr!("Converti PDF esistenti", "Convert existing PDFs"),
+            tr!(
+                "Per i PDF già nel disegno come PDF Underlay (per esempio messi con AutoCAD), anche quando Open CAD Studio non li mostra perché il percorso salvato non porta al file. Li trasforma in PDF del plugin nella stessa posizione, scala, rotazione e ritaglio; il PDF viene cercato al percorso salvato e nella cartella del disegno. Se manca ancora, Cerca PDF in cartella: scegli un file nella cartella dove sono i PDF. Ctrl+Z annulla.",
+                "For PDFs already in the drawing as PDF underlays (e.g. placed with AutoCAD), even when Open CAD Studio does not show them because the stored path does not lead to the file. Turns them into plugin PDFs in the same place, scale, rotation and clip; the PDF is looked for at the stored path and in the drawing's folder. If still missing, Find PDFs in folder: pick a file in the folder where the PDFs are. Ctrl+Z undoes."
+            ),
+        ),
+        (
+            tr!("Scala / dimensioni", "Scale / size"),
+            tr!(
+                "Scala il PDF con un fattore che calcoli tu (es. 0,5 o 2,37), oppure a larghezza, altezza o DPI esatti. Trascina: a occhio tenendo fermo un angolo. Allinea 2 punti: sposta, ruota e scala portando due punti del PDF sui punti giusti.",
+                "Scale the PDF by a factor you work out (e.g. 0.5 or 2.37), or to an exact width, height or DPI. Drag: by eye keeping a corner fixed. Align 2 points: move, turn and scale by bringing two points of the PDF onto the right spots."
+            ),
+        ),
+        (
+            tr!("Taglia con linea", "Cut with line"),
+            tr!(
+                "Clic sul PDF, poi i punti della linea di taglio (anche spezzata, non serve chiuderla né arrivare ai bordi: viene prolungata da lato a lato) e Invio; oppure seleziona una linea o polilinea aperta già disegnata. Poi clicca la parte da tenere: l'altra sparisce.",
+                "Click the PDF, then the points of the cut line (it may bend; it need not be closed nor reach the edges: it is extended from side to side) and Enter; or select a line or open polyline already drawn. Then click the part to keep: the other one disappears."
+            ),
+        ),
+        (
+            tr!("Separa con linea", "Split with line"),
+            tr!(
+                "Come Taglia con linea, ma le due parti restano entrambe, come due PDF distinti: la parte cliccata diventa un PDF nuovo che puoi spostare.",
+                "Like Cut with line, but both parts stay, as two separate PDFs: the part clicked becomes a new PDF you can move."
+            ),
+        ),
+        (
+            tr!("Ritaglia / Foro / Separa pezzo", "Clip / Hole / Split piece"),
+            tr!(
+                "Con un rettangolo (due angoli), un poligono a clic o una polilinea chiusa / cerchio / ellisse: tiene l'interno, lo nasconde o lo stacca in un PDF nuovo. Togli ritaglio annulla.",
+                "With a rectangle (two corners), a polygon by clicks or a closed polyline / circle / ellipse: keeps the inside, hides it or splits it off into a new PDF. Remove clip undoes it."
+            ),
+        ),
+        (
+            tr!("Colore trasparente", "Transparent colour"),
+            tr!(
+                "Clic sul PDF, poi sul colore da togliere (il bianco della carta, un rosso…). La trasparenza vale SOLO per il PDF scelto: gli altri PDF non cambiano, anche se vengono dallo stesso file. Tolleranza per i colori simili; \"Solo l'area\" toglie solo la zona collegata al punto. Si può ripetere per togliere più colori. Togli trasparenza la spegne.",
+                "Click the PDF, then the colour to drop (the paper's white, a red…). Transparency applies to the chosen PDF ONLY: other PDFs do not change, even when they come from the same file. Tolerance for similar colours; \"Area only\" drops just the region connected to the point. Repeat to drop more colours. Transparency off turns it off."
+            ),
+        ),
+        (
+            tr!("Vedere un PDF sotto l'altro", "Seeing one PDF under another"),
+            tr!(
+                "Rendi trasparente lo sfondo del PDF che sta sopra, poi usa Porta davanti / Porta dietro per scegliere quale sta sopra: attraverso le parti trasparenti si vede quello sotto.",
+                "Make the background of the PDF on top transparent, then use Bring to front / Send behind to choose which one is on top: the one below shows through the transparent parts."
+            ),
+        ),
+        (
+            tr!("Elenco / Pulisci copie", "List / Clean up copies"),
+            tr!(
+                "Elenco: PDF e immagini con percorso, pixel, dimensioni e stato del file. Pulisci copie: sposta in una sottocartella le copie trasparenti non più usate.",
+                "List: PDFs and images with path, pixels, size and file status. Clean up copies: moves unused transparent copies to a subfolder."
+            ),
+        ),
+        (
+            tr!("Altro", "More"),
+            tr!(
+                "Ogni comando si annulla con Ctrl+Z. Comandi da tastiera: PT_HELP (riepilogo), PT_PATH / PT_FIND (file spostati), PT_LANG AUTO|IT|EN|ES|FR|DE|PT, PT_DIAG ON|OFF. Progetto amatoriale, senza garanzia: tieni una copia dei disegni.",
+                "Every command undoes with Ctrl+Z. Typed commands: PT_HELP (summary), PT_PATH / PT_FIND (moved files), PT_LANG AUTO|IT|EN|ES|FR|DE|PT, PT_DIAG ON|OFF. Hobby project, no warranty: keep a copy of your drawings."
+            ),
+        ),
+    ]
 }
 
 pub struct GuideDialog {

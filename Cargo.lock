@@ -969,12 +969,13 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opencad-pdf-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hayro",
  "image",
  "ocs_plugin_api",
  "serde_json",
+ "tr_macro",
 ]
 
 [[package]]
@@ -1596,6 +1597,10 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+
+[[package]]
+name = "tr_macro"
+version = "0.1.0"
 
 [[package]]
 name = "typeid"

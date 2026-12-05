@@ -383,6 +383,7 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
     match verb.as_str() {
         "PT_HELP" | "PT_" | "PT_HELLO" => help(host),
         "PT_LANG" => lang(host, rest),
+        "PT_MANUAL" => open_manual(host),
 
         "PT_ATTACH" => {
             let unit = drawing_unit_index(host);
@@ -655,10 +656,12 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
     true
 }
 
-fn help(host: &mut dyn HostApi) {
-    host.push_info(tr!(
+/// The command summary (PT_HELP, and the manual).
+pub fn help_text() -> &'static str {
+    tr!(
         "PDF Tools — pagine PDF (anche disegni vettoriali) come immagini nel disegno.\n\
          PT_GUIDE: guida rapida in una finestra.\n\
+         PT_MANUAL: manuale d'uso in PDF, nella lingua del programma.\n\
          PT_ATTACH: inserisce una pagina di un PDF (scelta pagina e risoluzione) in dimensioni reali 1:N, a schermo, per larghezza o 1 pixel = 1 unità.\n\
          PT_CONVERT [cartella]: converte i PDF Underlay già nel disegno (es. da AutoCAD) in PDF del plugin, stessa posizione, scala, rotazione e ritaglio; cerca il PDF anche nella cartella del disegno.\n\
          PT_SIZE: scala con un fattore che calcoli tu, oppure larghezza, altezza o DPI.\n\
@@ -677,10 +680,11 @@ fn help(host: &mut dyn HostApi) {
          PT_LIST: elenco con percorso, pixel, dimensioni e stato.\n\
          PT_PATH / PT_FIND: cambia il file su disco / cerca in una cartella i file spostati.\n\
          PT_PURGE: sposta in una sottocartella le copie trasparenti non usate.\n\
-         PT_LANG IT|EN|AUTO: lingua del plugin (AUTO segue Open CAD Studio).\n\
+         PT_LANG AUTO|IT|EN|ES|FR|DE|PT: lingua del plugin (AUTO segue Open CAD Studio).\n\
          PT_DIAG ON|OFF: registro diagnostico.",
         "PDF Tools — PDF pages (vector drawings too) as images in the drawing.\n\
          PT_GUIDE: quick guide in a dialog.\n\
+         PT_MANUAL: user manual as a PDF, in the program's language.\n\
          PT_ATTACH: insert a PDF page (choose page and resolution) at real size 1:N, on screen, by width or 1 pixel = 1 unit.\n\
          PT_CONVERT [folder]: convert the PDF underlays already in the drawing (e.g. from AutoCAD) into plugin PDFs, same place, scale, rotation and clip; also looks for the PDF in the drawing's folder.\n\
          PT_SIZE: scale by a factor you work out, or to a width, height or DPI.\n\
@@ -699,52 +703,45 @@ fn help(host: &mut dyn HostApi) {
          PT_LIST: list with path, pixels, size and status.\n\
          PT_PATH / PT_FIND: change the file on disk / search a folder for moved files.\n\
          PT_PURGE: move unused transparent copies to a subfolder.\n\
-         PT_LANG IT|EN|AUTO: plugin language (AUTO follows Open CAD Studio).\n\
+         PT_LANG AUTO|IT|EN|ES|FR|DE|PT: plugin language (AUTO follows Open CAD Studio).\n\
          PT_DIAG ON|OFF: diagnostic log."
-    ));
+    )
 }
 
-fn lang(host: &mut dyn HostApi, arg: &str) {
-    use crate::i18n::{self, Choice, Lang};
-    if arg.is_empty() {
-        let (c, l) = i18n::status();
-        let mode = match c {
-            Choice::Auto => tr!("AUTO (segue Open CAD Studio)", "AUTO (follows Open CAD Studio)"),
-            Choice::It => "IT",
-            Choice::En => "EN",
-        };
-        let now = if l == Lang::It { "italiano" } else { "English" };
-        host.push_info(&tr!(
-            format!("PT_LANG: impostazione {mode}, lingua attuale: {now}. Uso: PT_LANG IT | EN | AUTO"),
-            format!("PT_LANG: setting {mode}, current language: {now}. Usage: PT_LANG IT | EN | AUTO")
-        ));
-        return;
-    }
-    let Some(choice) = i18n::parse_choice(arg) else {
-        host.push_error(tr!("Uso: PT_LANG IT | EN | AUTO", "Usage: PT_LANG IT | EN | AUTO"));
-        return;
-    };
-    match i18n::set_choice(choice) {
-        Ok(()) => {
-            let auto = choice == Choice::Auto;
-            host.push_info(tr!(
-                if auto {
-                    "PT_LANG: AUTO, segue la lingua di Open CAD Studio (ora italiano). Le etichette della barra cambiano al prossimo avvio."
-                } else {
-                    "PT_LANG: lingua impostata su italiano. Le etichette della barra cambiano al prossimo avvio di Open CAD Studio."
-                },
-                if auto {
-                    "PT_LANG: AUTO, follows Open CAD Studio's language (now English). Ribbon labels change at the next start."
-                } else {
-                    "PT_LANG: language set to English. Ribbon labels change the next time Open CAD Studio starts."
+fn help(host: &mut dyn HostApi) {
+    host.push_info(help_text());
+}
+
+fn lang(host: &mut dyn HostApi, rest: &str) {
+    use crate::i18n::{parse_choice, set_choice, status, Choice};
+    if !rest.trim().is_empty() {
+        match parse_choice(rest) {
+            Some(c) => {
+                if let Err(e) = set_choice(c) {
+                    host.push_error(&format!("PT_LANG: {e}"));
+                    return;
                 }
-            ));
+            }
+            None => {
+                let codes: Vec<&str> = crate::i18n::ALL.iter().map(|l| l.code()).collect();
+                host.push_error(&format!("PT_LANG: AUTO | {}", codes.join(" | ")));
+                return;
+            }
         }
-        Err(e) => host.push_error(&tr!(
-            format!("PT_LANG: impossibile salvare l'impostazione: {e}"),
-            format!("PT_LANG: cannot save the setting: {e}")
-        )),
     }
+    let (c, l) = status();
+    let c = match c {
+        Choice::Auto => "AUTO".to_string(),
+        Choice::Fixed(l) => l.code().to_ascii_uppercase(),
+    };
+    host.push_info(&format!(
+        "PT_LANG: {c} → {}. {}",
+        l.name(),
+        tr!(
+            "Le etichette della barra cambiano al prossimo avvio di Open CAD Studio.",
+            "Ribbon labels change the next time Open CAD Studio starts."
+        )
+    ));
 }
 
 fn single_selected(host: &dyn HostApi) -> Option<Handle> {
@@ -2519,4 +2516,35 @@ fn find_in_folder(host: &mut dyn HostApi, picked: &Path, recurse: bool) {
         msg.push_str(&tr!(format!(" Non trovati: {}.", not_found.join(", ")), format!(" Not found: {}.", not_found.join(", "))));
     }
     host.push_info(&msg);
+}
+
+/// Write the manual next to the temporary files and open it with the
+/// system's PDF viewer.
+fn open_manual(host: &mut dyn HostApi) {
+    let lang = crate::i18n::current().code();
+    let path = std::env::temp_dir().join(format!("PDFTools_manual_{lang}_{}.pdf", env!("CARGO_PKG_VERSION")));
+    let shown = path.display().to_string();
+    if let Err(e) = std::fs::write(&path, crate::manual::pdf()) {
+        host.push_error(&tr!(
+            format!("PT_MANUAL: non riesco a scrivere il manuale in {shown}: {e}"),
+            format!("PT_MANUAL: cannot write the manual to {shown}: {e}")
+        ));
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(&path).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&path).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(&path).spawn();
+    match r {
+        Ok(_) => host.push_info(&tr!(
+            format!("PT_MANUAL: manuale aperto ({shown})."),
+            format!("PT_MANUAL: manual opened ({shown}).")
+        )),
+        Err(e) => host.push_error(&tr!(
+            format!("PT_MANUAL: il manuale è in {shown} ma non riesco ad aprirlo ({e}): aprilo a mano."),
+            format!("PT_MANUAL: the manual is at {shown} but cannot be opened ({e}): open it by hand.")
+        )),
+    }
 }

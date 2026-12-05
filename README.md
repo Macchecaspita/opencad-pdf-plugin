@@ -25,9 +25,12 @@ that adds a **PDF** ribbon tab for PDF files in DWG/DXF drawings:
 - **bring it to the front or send it behind**, to see the PDF below through the
   transparent parts.
 
-The interface is in **English**, or in **Italian** when Open CAD Studio runs in
-Italian. `PT_LANG IT|EN|AUTO` forces a language. In the CAD, the **Guide** button
-on the PDF tab shows a short guide; `PT_HELP` lists the commands.
+The interface is in **Italian, English, Spanish, French, German or Portuguese**,
+following Open CAD Studio's language (English for any other).
+`PT_LANG AUTO|IT|EN|ES|FR|DE|PT` forces a language. In the CAD, the **Guide** button
+on the PDF tab shows a short guide, **PDF manual** (`PT_MANUAL`) opens the user manual
+in the same language, and `PT_HELP` lists the commands. The manuals are also in
+[`docs/`](docs) (`manual_<language>.pdf`).
 
 ## How it works
 
