@@ -26,6 +26,7 @@ pub mod geom;
 pub mod pdf;
 pub mod imgsize;
 pub mod pixels;
+pub mod render;
 mod ribbon;
 pub mod tools;
 

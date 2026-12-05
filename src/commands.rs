@@ -51,7 +51,7 @@ fn take_pending_layer() -> Option<(String, bool)> {
 }
 
 /// Layer suggested for raster images.
-pub const RASTER_LAYER: &str = "RASTER";
+pub const RASTER_LAYER: &str = "PDF";
 
 /// The drawing's layer names, in table order.
 fn layer_names(host: &dyn HostApi) -> Vec<String> {
@@ -794,25 +794,27 @@ fn attach_place(host: &mut dyn HostApi, args: &[&str]) {
         host.push_error(&tr!(format!("PT_ATTACH: il file \"{path}\" non esiste."), format!("PT_ATTACH: the file \"{path}\" does not exist.")));
         return;
     }
-    // A PDF (e.g. a cadastral map extract): its picture becomes an image file.
+    // A PDF page becomes a PNG of its own (a new file for every insertion,
+    // so each PDF on the drawing can be clipped and made transparent alone).
+    let page = num(args.get(5).copied()).filter(|p| *p >= 1.0).map(|p| p as usize).unwrap_or(1);
+    let rdpi = num(args.get(6).copied()).filter(|d| *d > 0.0).unwrap_or(0.0);
     let mut pdf_note = String::new();
+    let mut pdf_dpi = None;
     let path = if is_pdf(&path) {
-        match pdf_to_image(host, Path::new(&path)) {
+        match pdf_to_image(host, Path::new(&path), page, rdpi) {
             Ok((out, dpi)) => {
                 let name = file_name_only(&out).to_string();
-                pdf_note = match dpi {
-                    Some(d) => tr!(
-                        format!(" Dal PDF: {name}, risoluzione {} DPI.", fmt_len(d)),
-                        format!(" From the PDF: {name}, resolution {} DPI.", fmt_len(d))
-                    ),
-                    None => tr!(format!(" Dal PDF: {name}."), format!(" From the PDF: {name}.")),
-                };
+                pdf_note = tr!(
+                    format!(" Dal PDF (pagina {page}): {name}, {} DPI.", fmt_len(dpi)),
+                    format!(" From the PDF (page {page}): {name}, {} DPI.", fmt_len(dpi))
+                );
+                pdf_dpi = Some(dpi);
                 out
             }
             Err(e) => {
                 host.push_error(&tr!(
-                    format!("PT_ATTACH: dal PDF \"{}\" non si ricava un'immagine: {e}.", file_name_only(&path)),
-                    format!("PT_ATTACH: no picture can be taken from the PDF \"{}\": {e}.", file_name_only(&path))
+                    format!("PT_ATTACH: impossibile leggere il PDF \"{}\": {e}.", file_name_only(&path)),
+                    format!("PT_ATTACH: cannot read the PDF \"{}\": {e}.", file_name_only(&path))
                 ));
                 return;
             }
@@ -836,7 +838,8 @@ fn attach_place(host: &mut dyn HostApi, args: &[&str]) {
     };
     let mode = args[0].to_ascii_uppercase();
     let width = num(args.get(1).copied());
-    let dpi = num(args.get(2).copied());
+    // a PDF page: its rendering resolution gives the paper size
+    let dpi = pdf_dpi.or(num(args.get(2).copied()));
     let unit = args.get(3).copied().unwrap_or("MM");
     // map scale 1:N, for DPI mode (a map at 1:2000 printed at 300 DPI)
     let map_scale = num(args.get(4).copied()).filter(|k| *k > 0.0).unwrap_or(1.0);
@@ -969,44 +972,28 @@ pub fn is_pdf(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
-/// Take the picture out of a PDF into an image file next to it:
-/// `<name>_pdf.png` (or `.jpg` when the PDF holds a JPEG, copied as is).
-/// An existing copy newer than the PDF is reused. Returns the image path and
-/// the resolution when the picture fills the page.
-fn pdf_to_image(host: &mut dyn HostApi, pdf: &Path) -> Result<(String, Option<f64>), String> {
+/// Render page `page` (1-based) of a PDF at `dpi` (0 = automatic) into a new
+/// PNG next to it, `<name>_p<page>-<n>.png`. Returns the PNG path and the
+/// resolution used.
+fn pdf_to_image(host: &mut dyn HostApi, pdf: &Path, page: usize, dpi: f64) -> Result<(String, f64), String> {
     let data = std::fs::read(pdf).map_err(|e| e.to_string())?;
-    let found = crate::pdf::largest_picture(&data)?;
-    let dir = pdf.parent().map(Path::to_path_buf).unwrap_or_default();
-    let stem = pdf.file_stem().and_then(|s| s.to_str()).unwrap_or("pdf");
-    let pdf_time = std::fs::metadata(pdf).and_then(|m| m.modified()).ok();
-    let fresh = |p: &Path| {
-        let t = std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        matches!((t, pdf_time), (Some(t), Some(pt)) if t >= pt)
-    };
-    match found {
-        crate::pdf::Found::Jpeg { data, dpi, .. } => {
-            let out = dir.join(format!("{stem}_pdf.jpg"));
-            if !fresh(&out) {
-                std::fs::write(&out, &data).map_err(|e| e.to_string())?;
-            }
-            Ok((out.to_string_lossy().into_owned(), dpi))
-        }
-        crate::pdf::Found::Raw(p) => {
-            let out = dir.join(format!("{stem}_pdf.png"));
-            if fresh(&out) {
-                return Ok((out.to_string_lossy().into_owned(), p.dpi));
-            }
-            crate::diag::log(&format!("PDF {}: {}x{} dpi {:?}", pdf.display(), p.w, p.h, p.dpi));
-            let grey = p.rgba.chunks_exact(4).all(|c| c[0] == c[1] && c[1] == c[2]);
-            let saved = if grey {
-                let l: Vec<u8> = p.rgba.chunks_exact(4).map(|c| c[0]).collect();
-                save_png_as(host, &out, p.w, p.h, &l, image::ExtendedColorType::L8)
-            } else {
-                save_png(host, &out, p.w, p.h, &p.rgba)
-            };
-            saved.map(|_| (out.to_string_lossy().into_owned(), p.dpi))
-        }
+    let dpi = if dpi > 0.0 { dpi } else { crate::render::auto_dpi(&data) };
+    host.push_info(&tr!(
+        format!("PT_ATTACH: lettura della pagina {page} del PDF a {} DPI, attendere…", fmt_len(dpi)),
+        format!("PT_ATTACH: reading page {page} of the PDF at {} DPI, please wait…", fmt_len(dpi))
+    ));
+    let r = crate::render::render_page(&data, page.saturating_sub(1), dpi)?;
+    drop(data);
+    crate::diag::log(&format!("PDF {} p{page}: {}x{} at {} dpi", pdf.display(), r.w, r.h, r.dpi));
+    let out = crate::pixels::page_copy_path(pdf, page);
+    let grey = r.rgba.chunks_exact(4).all(|c| c[0] == c[1] && c[1] == c[2]);
+    if grey {
+        let l: Vec<u8> = r.rgba.chunks_exact(4).map(|c| c[0]).collect();
+        save_png_as(host, &out, r.w, r.h, &l, image::ExtendedColorType::L8)?;
+    } else {
+        save_png(host, &out, r.w, r.h, &r.rgba)?;
     }
+    Ok((out.to_string_lossy().into_owned(), r.dpi))
 }
 
 /// Put images behind everything else (the host's `DRAWORDER BACK` on them),

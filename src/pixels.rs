@@ -175,6 +175,18 @@ pub fn transparent_copy_path(source: &Path) -> PathBuf {
         .expect("an unused name exists")
 }
 
+/// A new, unused PNG path next to `pdf` for its page `page`:
+/// `<stem>_p<page>-<n>.png`. Never reused, so every PDF inserted on the
+/// drawing has a file (and an image definition) of its own.
+pub fn page_copy_path(pdf: &Path, page: usize) -> PathBuf {
+    let dir = pdf.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = pdf.file_stem().and_then(|s| s.to_str()).unwrap_or("pdf");
+    (1u32..)
+        .map(|n| dir.join(format!("{stem}_p{page}-{n}.png")))
+        .find(|p| !p.exists())
+        .expect("an unused name exists")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

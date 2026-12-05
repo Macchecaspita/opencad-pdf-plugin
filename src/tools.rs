@@ -997,12 +997,12 @@ impl InteractiveCommand for FindDialog {
     }
 }
 
-// ── PT_ATTACH: insert a new image ──────────────────────────────────────────
+// ── PT_ATTACH: insert a PDF page (or a raster image) ───────────────────────
 
 const ATTACH_MODES: Options = &[
+    ("DPI", "Dimensioni reali: scala del disegno nel PDF 1:N", "Real size: scale of the drawing in the PDF 1:N"),
     ("SCREEN", "Indica sullo schermo (punto e angolo opposto)", "Specify on screen (point and opposite corner)"),
     ("WIDTH", "Larghezza nel disegno", "Width in the drawing"),
-    ("DPI", "Risoluzione di stampa (DPI)", "Print resolution (DPI)"),
     ("PIXEL", "1 pixel = 1 unità di disegno", "1 pixel = 1 drawing unit"),
 ];
 
@@ -1013,8 +1013,8 @@ pub struct AttachDialog {
     layers: Vec<(String, bool)>,
 }
 
-/// Layer choices for a new image: RASTER first (marked new when the drawing
-/// has none), then the drawing's other layers. The default is RASTER.
+/// Layer choices for a new PDF: PDF first (marked new when the drawing
+/// has none), then the drawing's other layers. The default is PDF.
 pub fn attach_layer_options(existing: &[String]) -> Vec<(String, bool)> {
     let raster = commands::RASTER_LAYER;
     let found = existing.iter().find(|n| n.eq_ignore_ascii_case(raster));
@@ -1044,32 +1044,48 @@ impl AttachDialog {
                 l
             })
             .collect();
-        let def = DialogDef::new(tr!("Inserisci immagine raster", "Insert raster image"))
+        let def = DialogDef::new(tr!("Inserisci PDF", "Insert PDF"))
             .with_control(DialogControl::FilePicker {
                 id: "file".into(),
-                label: tr!("File immagine (anche PDF di una mappa)", "Image file (or a map PDF)").into(),
+                label: tr!("File PDF (o immagine raster)", "PDF file (or raster image)").into(),
                 default_path,
-                filter_name: tr!("Immagini raster e PDF", "Raster images and PDF").into(),
-                extensions: EXTENSIONS.iter().map(|e| e.to_string()).chain(["pdf".to_string()]).collect(),
+                filter_name: tr!("PDF e immagini raster", "PDF and raster images").into(),
+                extensions: ["pdf".to_string()].into_iter().chain(EXTENSIONS.iter().map(|e| e.to_string())).collect(),
                 save: false,
             })
-            .with_control(choice("mode", tr!("Dimensione", "Size"), &labels(ATTACH_MODES), 0))
-            .with_control(number("width", tr!("Larghezza (unità di disegno)", "Width (drawing units)"), 100.0))
-            .with_control(number("dpi", "DPI", 300.0))
             .with_control(DialogControl::Number {
-                id: "mapscale".into(),
-                label: tr!("Scala della mappa 1: (per DPI; 1 = carta)", "Map scale 1: (for DPI; 1 = paper)").into(),
+                id: "page".into(),
+                label: tr!("Pagina del PDF", "PDF page").into(),
                 default: 1.0,
                 min: Some(1.0),
                 max: None,
-                step: Some(500.0),
+                step: Some(1.0),
+            })
+            .with_control(DialogControl::Number {
+                id: "rdpi".into(),
+                label: tr!("Risoluzione di lettura del PDF, DPI (0 = automatica)", "PDF reading resolution, DPI (0 = automatic)").into(),
+                default: 0.0,
+                min: Some(0.0),
+                max: Some(1200.0),
+                step: Some(50.0),
+            })
+            .with_control(choice("mode", tr!("Dimensione", "Size"), &labels(ATTACH_MODES), 0))
+            .with_control(DialogControl::Number {
+                id: "mapscale".into(),
+                label: tr!("Scala 1: (per Dimensioni reali; 1 = foglio di carta)", "Scale 1: (for Real size; 1 = paper sheet)").into(),
+                default: 100.0,
+                min: Some(1.0),
+                max: None,
+                step: Some(50.0),
             })
             .with_control(choice(
                 "unit",
-                tr!("Unità del disegno (per DPI)", "Drawing units (for DPI)"),
+                tr!("Unità del disegno (per Dimensioni reali)", "Drawing units (for Real size)"),
                 &labels(UNITS),
                 unit_index.min(UNITS.len() - 1),
             ))
+            .with_control(number("width", tr!("Larghezza (unità di disegno)", "Width (drawing units)"), 100.0))
+            .with_control(number("dpi", tr!("DPI (solo immagini raster, per Dimensioni reali)", "DPI (raster images only, for Real size)"), 300.0))
             .with_control(DialogControl::Choice {
                 id: "layer".into(),
                 label: tr!("Layer", "Layer").into(),
@@ -1078,28 +1094,31 @@ impl AttachDialog {
             })
             .with_control(info(
                 tr!(
-                    "L'immagine va sul layer scelto (RASTER viene creato se manca) e dietro al \
-                     disegno, con l'angolo in basso a sinistra nel punto indicato. Il file resta \
-                     collegato. Con un PDF (es. estratto di mappa) l'immagine contenuta viene \
-                     salvata accanto come <nome>_pdf.png. Mappa catastale da PDF a 300 DPI, \
-                     scala 1:2000, unità metri: dimensioni reali.",
-                    "The image goes on the chosen layer (RASTER is created if missing) and behind \
-                     the drawing, with its bottom-left corner at the given point. The file stays \
-                     linked. With a PDF (e.g. a map extract) its picture is saved next to it as \
-                     <name>_pdf.png. A map PDF at 300 DPI, scale 1:2000, metres: real size."
+                    "La pagina del PDF diventa un'immagine PNG nuova accanto al PDF \
+                     (<nome>_p<pagina>-<n>.png): ogni PDF inserito ha il suo file, così ritaglio \
+                     e trasparenza valgono solo per lui. Va sul layer scelto (PDF viene creato se \
+                     manca), dietro al disegno, con l'angolo in basso a sinistra nel punto indicato. \
+                     Dimensioni reali: una tavola stampata in scala 1:100, unità metri, entra nelle \
+                     sue misure vere. Risoluzione automatica: quella della scansione, altrimenti 200 DPI.",
+                    "The PDF page becomes a new PNG image next to the PDF \
+                     (<name>_p<page>-<n>.png): every PDF inserted has a file of its own, so clips \
+                     and transparency apply to it alone. It goes on the chosen layer (PDF is created \
+                     if missing), behind the drawing, with its bottom-left corner at the given point. \
+                     Real size: a sheet plotted at 1:100, metres, comes in at its true size. \
+                     Automatic resolution: the scan's own, else 200 DPI."
                 )
                 .into(),
             ))
             .submit_label(tr!("Inserisci", "Insert"))
             .cancel_label(tr!("Annulla", "Cancel"))
-            .width(540.0);
+            .width(560.0);
         AttachDialog { def, done: false, layers }
     }
 }
 
 impl InteractiveCommand for AttachDialog {
     fn prompt(&self) -> String {
-        tr!("PT_ATTACH: scegli il file e la dimensione nella finestra", "PT_ATTACH: choose the file and size in the dialog").into()
+        tr!("PT_ATTACH: scegli il PDF e la dimensione nella finestra", "PT_ATTACH: choose the PDF and size in the dialog").into()
     }
     fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
         CommandStep::NeedPoint
@@ -1125,12 +1144,14 @@ impl InteractiveCommand for AttachDialog {
         let mode = ATTACH_MODES[get_choice(&m, "mode").min(ATTACH_MODES.len() - 1)].0;
         let unit = UNITS[get_choice(&m, "unit").min(UNITS.len() - 1)].0;
         deferred("PT_ATTACHPLACE", format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {} {}",
             mode,
             get_num(&m, "width").unwrap_or(0.0),
             get_num(&m, "dpi").unwrap_or(0.0),
             unit,
-            get_num(&m, "mapscale").filter(|k| *k > 0.0).unwrap_or(1.0)
+            get_num(&m, "mapscale").filter(|k| *k > 0.0).unwrap_or(1.0),
+            get_num(&m, "page").filter(|p| *p >= 1.0).unwrap_or(1.0).round(),
+            get_num(&m, "rdpi").filter(|d| *d > 0.0).unwrap_or(0.0)
         ))
     }
 }
