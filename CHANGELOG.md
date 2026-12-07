@@ -12,6 +12,14 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.2.1] - 2026-12-07
+
+### Modificato
+- Compilato per **Open CAD Studio v2026.49** (Plugin API 46): il CAD carica solo
+  i plugin compilati per la sua stessa versione, quindi la 0.2.0 non va con la
+  v2026.49. Serve Open CAD Studio v2026.49 o successiva. Nessun cambiamento nelle
+  funzioni del plugin.
+
 ## [0.2.0] - 2026-12-05
 
 ### Aggiunto
