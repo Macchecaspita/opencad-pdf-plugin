@@ -59,5 +59,5 @@ Studio.
 
 ## Compatibility
 
-Built for Open CAD Studio **v2026.49** (Plugin API 46). Based on the code of
+Built for Open CAD Studio **v2026.51** (Plugin API 66). Based on the code of
 [Raster Tools](https://github.com/Macchecaspita/opencad-raster-plugin). GPL-3.0.

@@ -82,7 +82,7 @@ Open CAD Studio: compare la scheda **PDF**.
 
 ## Compatibilità
 
-Compilato per Open CAD Studio **v2026.49** (Plugin API 46). Il CAD rifiuta i plugin
+Compilato per Open CAD Studio **v2026.51** (Plugin API 66). Il CAD rifiuta i plugin
 compilati per un'altra versione: per una versione nuova si aggiorna `rev` in
 `Cargo.toml` e `api_version` in `plugin.toml`.
 
