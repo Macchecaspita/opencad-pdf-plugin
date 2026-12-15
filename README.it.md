@@ -12,8 +12,12 @@ Plugin per [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio) che
 aggiunge la scheda **PDF** per lavorare con i file PDF nei disegni DWG/DXF:
 
 - **inserire** una pagina di un PDF — disegni vettoriali, testi o scansioni — scegliendo
-  pagina e risoluzione, in **dimensioni reali** (scala 1:N del disegno nel PDF), a
+  pagina, risoluzione (300 DPI automatici o preset 150–600 DPI) e aspetto (**sfondo
+  trasparente adatto a sfondo scuro** mantenendo fedeli tutti i colori, sfondo trasparente
+  originale o foglio bianco), in **dimensioni reali** (scala 1:N del disegno nel PDF), a
   schermo, per larghezza o 1 pixel = 1 unità;
+- **rigenerarla ad alta risoluzione** (`PT_HIRES`, anche fino a 1200 DPI **solo sulla
+  zona ritagliata**), mantenendo posizione, scala, rotazione e ritaglio;
 - **scalarla** con un **fattore che calcoli tu**, oppure a larghezza, altezza o DPI
   esatti, trascinando un angolo, o allineandola a **due punti** (sposta, ruota e scala);
 - **tagliarla con una linea aperta**, anche spezzata, che la attraversa **da lato a
@@ -21,8 +25,12 @@ aggiunge la scheda **PDF** per lavorare con i file PDF nei disegni DWG/DXF:
   oppure **separando** le due parti in due PDF distinti;
 - **ritagliarla** con un **rettangolo**, un poligono o una polilinea chiusa, fare un
   foro o staccare un pezzo;
-- rendere **trasparente un colore** (il bianco della carta, un rosso…) **solo sul
-  PDF scelto**: gli altri PDF non cambiano, anche se vengono dallo stesso file;
+- rendere **trasparente un colore** (il bianco della carta, un rosso…) con **bordi
+  sfumati senza alone**, **solo sul PDF scelto**: gli altri PDF non cambiano, anche se
+  vengono dallo stesso file;
+- regolarne **aspetto e qualità** (`PT_APPEARANCE`): dissolvenza (fade), contrasto e
+  luminosità istantanei, più adattamento a sfondo scuro, rinforzo linee sottili e pulizia
+  scansioni;
 - **portarla davanti o dietro**, per vedere attraverso le parti trasparenti il PDF
   che sta sotto.
 
@@ -38,6 +46,8 @@ d'uso nella stessa lingua e `PT_HELP` riepiloga i comandi. I manuali sono anche 
 | Voglio… | Faccio… |
 |---|---|
 | inserire un PDF in scala vera | **Inserisci PDF**, Dimensioni reali, scala 1:N, unità; clic sul punto in basso a sinistra |
+| aumentare nitidezza su un dettaglio | **Alta risoluzione** (`PT_HIRES`): rigenera la pagina o solo la zona ritagliata a 450–1200 DPI |
+| attenuare il PDF o adattarlo a sfondo scuro | **Aspetto / qualità** (`PT_APPEARANCE`): dissolvenza, contrasto, sfondo scuro, rinforzo linee |
 | scalarlo di un valore calcolato | **Scala / dimensioni** → Fattore di scala |
 | tagliarlo con una spezzata | **Taglia con linea**: clic sul PDF, punti della linea, Invio, clic sulla parte da tenere |
 | dividerlo in due | **Separa con linea**: come sopra; la parte cliccata diventa un PDF a sé |
@@ -54,7 +64,7 @@ questo ritagli e trasparenze valgono per un solo PDF. Il PDF originale non viene
 modificato. `PT_PURGE` sposta in una sottocartella le copie che il disegno non usa più.
 
 La risoluzione automatica usa quella della scansione quando la pagina è una scansione,
-altrimenti 200 DPI; le pagine molto grandi vengono lette a una risoluzione più bassa
+altrimenti 300 DPI; le pagine molto grandi vengono lette a una risoluzione più bassa
 (al massimo 20 000 pixel per lato e 120 megapixel).
 
 ## Compilare

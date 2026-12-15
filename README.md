@@ -10,9 +10,13 @@
 A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio)
 that adds a **PDF** ribbon tab for PDF files in DWG/DXF drawings:
 
-- **insert** a PDF page — vector drawings, text or scans — choosing the page and
-  resolution, at **real size** (the drawing's 1:N scale in the PDF), on screen,
+- **insert** a PDF page — vector drawings, text or scans — choosing the page,
+  resolution (300 DPI automatic or 150–600 DPI presets) and appearance (**transparent
+  background adapted for a dark viewport** keeping all hues true, transparent original,
+  or white paper), at **real size** (the drawing's 1:N scale in the PDF), on screen,
   by width or 1 pixel = 1 unit;
+- **re-render at high resolution** (`PT_HIRES`, up to 1200 DPI **on the clipped zone
+  only**), keeping position, scale, rotation and clip;
 - **scale** it by a **factor you work out**, or to an exact width, height or DPI,
   by dragging a corner, or by aligning it to **two points** (move, turn, scale);
 - **cut it along an open line**, straight or bent, running **from side to side**
@@ -20,8 +24,11 @@ that adds a **PDF** ribbon tab for PDF files in DWG/DXF drawings:
   **splitting** the two parts into two separate PDFs;
 - **clip** it with a **rectangle**, a polygon or a closed polyline, cut a hole or
   split a piece off;
-- make **one colour transparent** (the paper's white, a red…) **on the chosen PDF
-  only**: other PDFs do not change, even when they come from the same file;
+- make **one colour transparent** (the paper's white, a red…) with **soft halo-free
+  edges**, **on the chosen PDF only**: other PDFs do not change, even when they come
+  from the same file;
+- adjust **appearance and quality** (`PT_APPEARANCE`): instant fade, contrast and
+  brightness, plus dark-viewport colour adaptation, thin-line boost and scan cleanup;
 - **bring it to the front or send it behind**, to see the PDF below through the
   transparent parts.
 

@@ -39,8 +39,16 @@ fn groups() -> Vec<(&'static str, Vec<Button>)> {
                     include_str!("../icons/pdf.svg"),
                     tr!("Inserisci PDF", "Insert PDF"),
                     tr!(
-                        "Inserisce una pagina di un PDF: scegli il file, la pagina, la risoluzione e la dimensione.",
-                        "Inserts a page of a PDF: choose the file, the page, the resolution and the size."
+                        "Inserisce una pagina di un PDF: scegli file, pagina, risoluzione, aspetto (sfondo trasparente/scuro o foglio bianco) e dimensione.",
+                        "Inserts a page of a PDF: choose file, page, resolution, appearance (transparent/dark viewport or white paper) and size."
+                    ),
+                ),
+                b(
+                    include_str!("../icons/hires.svg"),
+                    tr!("Alta risoluzione", "High resolution"),
+                    tr!(
+                        "Rigenera un PDF già inserito a DPI più alti (anche solo la zona ritagliata), mantenendo posizione, scala e ritaglio.",
+                        "Re-renders an already placed PDF at higher DPI (even just the clipped zone), keeping position, scale and clip."
                     ),
                 ),
                 b(
@@ -134,14 +142,22 @@ fn groups() -> Vec<(&'static str, Vec<Button>)> {
             ],
         ),
         (
-            tr!("Trasparenza e ordine", "Transparency and order"),
+            tr!("Qualità e ordine", "Quality and order"),
             vec![
+                b(
+                    include_str!("../icons/appearance.svg"),
+                    tr!("Aspetto / qualità", "Appearance / quality"),
+                    tr!(
+                        "Regola dissolvenza, contrasto e luminosità, oppure applica sfondo scuro mantenendo i colori, rinforzo linee sottili o pulizia scansioni.",
+                        "Adjusts fade, contrast and brightness, or applies dark-viewport adaptation keeping hues, thin-line boost or scan cleanup."
+                    ),
+                ),
                 b(
                     include_str!("../icons/transp.svg"),
                     tr!("Colore trasparente", "Transparent colour"),
                     tr!(
-                        "Rende trasparente un colore cliccato sul PDF (il bianco, un rosso…), solo su quel PDF.",
-                        "Makes a colour clicked on the PDF (the white, a red…) transparent, on that PDF only."
+                        "Rende trasparente un colore cliccato sul PDF (il bianco, un rosso…) con bordi sfumati senza alone, solo su quel PDF.",
+                        "Makes a colour clicked on the PDF (the white, a red…) transparent with soft halo-free edges, on that PDF only."
                     ),
                 ),
                 b(
@@ -422,15 +438,15 @@ pub fn html() -> String {
         (
             tr!("Il PDF è sfocato quando ingrandisco.", "The PDF is blurred when I zoom in."),
             tr!(
-                "Inseriscilo di nuovo con una risoluzione di lettura più alta (per esempio 300 o 400 DPI).",
-                "Insert it again with a higher reading resolution (for example 300 or 400 DPI)."
+                "Usa **Alta risoluzione** (`PT_HIRES`) per rigenerarlo a 450–600 DPI (o solo la zona ritagliata fino a 1200 DPI) senza perdere posizione né ritaglio.",
+                "Use **High resolution** (`PT_HIRES`) to re-render it at 450–600 DPI (or just the clipped zone up to 1200 DPI) without losing placement or clip."
             ),
         ),
         (
             tr!("La trasparenza lascia aloni intorno alle linee.", "Transparency leaves halos around the lines."),
             tr!(
-                "Ripeti **Colore trasparente** con una tolleranza più alta (per esempio 15–20%).",
-                "Repeat **Transparent colour** with a higher tolerance (for example 15–20%)."
+                "Inserisci il PDF con **Sfondo trasparente** oppure usa **Colore trasparente** con **Bordi sfumati senza alone** attivo.",
+                "Insert the PDF with **Transparent background**, or use **Transparent colour** with **Soft edges without halo** turned on."
             ),
         ),
         (

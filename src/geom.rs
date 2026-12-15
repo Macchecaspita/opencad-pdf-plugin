@@ -102,6 +102,28 @@ impl Frame {
         let ins2 = sub(sub(anchor, mul(u2, anchor_px[0])), mul(v2, anchor_px[1]));
         (ins2, u2, v2)
     }
+
+    /// Sub-frame covering normalized UV `[u0, v0, u1, v1]` of this frame,
+    /// rasterised at `nw × nh` pixels. Keeps the exact same world placement,
+    /// rotation and scale.
+    pub fn subregion(&self, uv: [f64; 4], nw: f64, nh: f64) -> Frame {
+        let [u0, v0, u1, v1] = uv;
+        let ins = self.to_world([u0 * self.w, v0 * self.h]);
+        let u = mul(self.u, (u1 - u0) * self.w / nw);
+        let v = mul(self.v, (v1 - v0) * self.h / nh);
+        Frame { ins, u, v, w: nw, h: nh }
+    }
+}
+
+/// Remap pixel-space vertices from an `ow × oh` frame onto a sub-frame
+/// covering normalized UV `[u0, v0, u1, v1]` at `nw × nh` pixels.
+pub fn remap_px_to_subregion(poly: &[P2], ow: f64, oh: f64, uv: [f64; 4], nw: f64, nh: f64) -> Vec<P2> {
+    let [u0, v0, u1, v1] = uv;
+    let du = (u1 - u0).max(1e-12);
+    let dv = (v1 - v0).max(1e-12);
+    poly.iter()
+        .map(|p| [((p[0] / ow - u0) / du) * nw, ((p[1] / oh - v0) / dv) * nh])
+        .collect()
 }
 
 /// Pixel → clip space.
@@ -1071,5 +1093,27 @@ mod tests {
         // a clip rectangle given by two corners, in pixels
         let clip = underlay_clip_px(&[[1.0, 2.0], [3.0, 4.0]], (8.0, 10.0), 1600, 2000);
         assert_eq!(clip, vec![[200.0, 400.0], [600.0, 400.0], [600.0, 800.0], [200.0, 800.0]]);
+    }
+
+    #[test]
+    fn subregion_preserves_world_coords() {
+        // Rotated frame at 30°
+        let a = 30.0_f64.to_radians();
+        let f = Frame {
+            ins: [10.0, 20.0, 0.0],
+            u: [0.5 * a.cos(), 0.5 * a.sin(), 0.0],
+            v: [-0.5 * a.sin(), 0.5 * a.cos(), 0.0],
+            w: 1000.0,
+            h: 800.0,
+        };
+        let uv = [0.2, 0.25, 0.7, 0.75];
+        let sub = f.subregion(uv, 1500.0, 1200.0);
+        let poly = vec![[250.0, 250.0], [650.0, 300.0], [600.0, 550.0]];
+        let mapped = remap_px_to_subregion(&poly, f.w, f.h, uv, sub.w, sub.h);
+        for (p_old, p_new) in poly.iter().zip(&mapped) {
+            let w1 = f.to_world(*p_old);
+            let w2 = sub.to_world(*p_new);
+            assert!((w1[0] - w2[0]).abs() < 1e-9 && (w1[1] - w2[1]).abs() < 1e-9, "{w1:?} vs {w2:?}");
+        }
     }
 }

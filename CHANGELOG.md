@@ -12,6 +12,45 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.3.0] - 2026-12-15
+
+### Aggiunto
+- **Sfondo trasparente nativo e adattamento a sfondo scuro** in **Inserisci PDF**
+  (`PT_ATTACH`): `hayro` rasterizza direttamente su sfondo trasparente (rimuovendo
+  anche eventuali sfondi bianchi opachi disegnati nel PDF) senza aloni attorno a
+  linee e testi; l'opzione *"Adatta a sfondo scuro"* inverte la luminanza
+  mantenendo fedeli tutte le tinte (il nero diventa bianco, rosso/blu/verde restano
+  inalterati).
+- **Alta risoluzione** (`PT_HIRES`, nuovo pulsante nel gruppo *Inserisci*):
+  rigenera un PDF già inserito a risoluzione maggiore (es. 450–1200 DPI) mantenendo
+  posizione, scala, rotazione, dissolvenza e ritaglio; sui PDF ritagliati può
+  rigenerare *solo la zona visibile* per la massima nitidezza con file leggeri.
+- **Aspetto / qualità** (`PT_APPEARANCE` / `PT_FADE`, nuovo pulsante nel gruppo
+  *Qualità e ordine*): regolazione istantanea di **dissolvenza (fade)**,
+  **contrasto** e **luminosità** (senza creare copie su disco) più filtri pixel
+  opzionali (*sfondo scuro mantenendo i colori*, *rinforzo linee sottili*,
+  *pulizia scansioni / auto-livelli*).
+- **Trasparenza migliorata per mappe e disegni tecnici** in **Colore trasparente**
+  (`PT_TRANSP`): bordi sfumati con decontaminazione vincolata al colore reale del
+  tratto vicino, *edge RGB bleed* sui pixel trasparenti (elimina gli aloni chiari
+  sullo sfondo scuro del CAD), preservazione dei tratteggi chiari allo zoom-out
+  (evita che i fabbricati delle mappe catastali diventino macchie nere nelle mipmap
+  di Open CAD Studio) e opzione *Adatta linee a sfondo scuro*.
+- **`PT_TRANSPOFF` (Togli trasparenza)** ripristina ora il file originale opaco
+  (o genera una copia appiattita su bianco con `alpha = 255`), restituendo una
+  visualizzazione identica a quella iniziale anche allo zoom-out.
+- **Preset DPI** (150 / 300 / 450 / 600 DPI o personalizzati) e opzioni *Rinforza
+  linee sottili* e *Smussa scansioni* in `PT_ATTACH` e `PT_HIRES`; `PT_CONVERT`
+  accetta ora anche un valore DPI opzionale (`PT_CONVERT [dpi] [cartella]`) e
+  preserva la dissolvenza dell'underlay originale.
+
+### Modificato
+- Risoluzione automatica dei PDF vettoriali portata da **200 a 300 DPI** (più
+  nitida allo zoom-in nell'area grafica di Open CAD Studio; le tavole molto grandi
+  vengono comunque adattate automaticamente ai limiti di memoria).
+- `PT_PURGE` riconosce e pulisce ora anche le copie non usate create da
+  `PT_APPEARANCE` (`_enh-N`) e `PT_HIRES` (`_hires-N`).
+
 ## [0.2.2] - 2026-12-14
 
 ### Modificato

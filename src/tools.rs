@@ -1258,6 +1258,21 @@ pub fn attach_layer_options(existing: &[String]) -> Vec<(String, bool)> {
     out
 }
 
+const DPI_PRESETS: Options = &[
+    ("0", || tr!("Automatica (300 DPI / scansione)", "Automatic (300 DPI / scan)")),
+    ("150", || tr!("150 DPI (bozza, leggero)", "150 DPI (draft, light)")),
+    ("300", || tr!("300 DPI (standard, nitido)", "300 DPI (standard, sharp)")),
+    ("450", || tr!("450 DPI (alta definizione)", "450 DPI (high definition)")),
+    ("600", || tr!("600 DPI (massima definizione)", "600 DPI (maximum definition)")),
+    ("CUSTOM", || tr!("Personalizzata (usa il valore DPI sotto)", "Custom (use the DPI value below)")),
+];
+
+const PDF_STYLES: Options = &[
+    ("DARK", || tr!("Sfondo trasparente — adatto a sfondo scuro (consigliato)", "Transparent background — for dark viewport (recommended)")),
+    ("TRANSP", || tr!("Sfondo trasparente — colori originali", "Transparent background — original colours")),
+    ("WHITE", || tr!("Foglio bianco — colori originali", "White paper — original colours")),
+];
+
 impl AttachDialog {
     /// `unit_index` preselects the drawing unit (index into `UNITS`);
     /// `layers` are the drawing's layers, `current` the current one.
@@ -1293,13 +1308,25 @@ impl AttachDialog {
                 max: None,
                 step: Some(1.0),
             })
+            .with_control(choice("dpi_preset", tr!("Qualità / risoluzione PDF", "PDF quality / resolution"), &labels(DPI_PRESETS), 0))
             .with_control(DialogControl::Number {
                 id: "rdpi".into(),
-                label: tr!("Risoluzione di lettura del PDF, DPI (0 = automatica)", "PDF reading resolution, DPI (0 = automatic)").into(),
+                label: tr!("DPI personalizzati (0 = usa la scelta sopra)", "Custom DPI (0 = use the choice above)").into(),
                 default: 0.0,
                 min: Some(0.0),
                 max: Some(1200.0),
                 step: Some(50.0),
+            })
+            .with_control(choice("style", tr!("Aspetto del PDF", "PDF appearance"), &labels(PDF_STYLES), 0))
+            .with_control(DialogControl::Checkbox {
+                id: "boost".into(),
+                label: tr!("Rinforza linee sottili (0,05–0,15 mm)", "Strengthen thin lines (0.05–0.15 mm)").into(),
+                default: false,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "interp".into(),
+                label: tr!("Smussa scansioni a bassa risoluzione", "Smooth low-resolution scans").into(),
+                default: false,
             })
             .with_control(choice("mode", tr!("Dimensione", "Size"), &labels(ATTACH_MODES), 0))
             .with_control(DialogControl::Number {
@@ -1327,23 +1354,19 @@ impl AttachDialog {
             .with_control(info(
                 tr!(
                     "La pagina del PDF diventa un'immagine PNG nuova accanto al PDF \
-                     (<nome>_p<pagina>-<n>.png): ogni PDF inserito ha il suo file, così ritaglio \
-                     e trasparenza valgono solo per lui. Va sul layer scelto (PDF viene creato se \
-                     manca), dietro al disegno, con l'angolo in basso a sinistra nel punto indicato. \
-                     Dimensioni reali: una tavola stampata in scala 1:100, unità metri, entra nelle \
-                     sue misure vere. Risoluzione automatica: quella della scansione, altrimenti 200 DPI.",
+                     (<nome>_p<pagina>-<n>.png). Con \"Sfondo trasparente — adatto a sfondo scuro\" \
+                     le linee nere diventano chiare e i colori (rosso, blu, verde…) restano fedeli, \
+                     senza aloni bianchi. Risoluzione automatica: quella della scansione, altrimenti 300 DPI.",
                     "The PDF page becomes a new PNG image next to the PDF \
-                     (<name>_p<page>-<n>.png): every PDF inserted has a file of its own, so clips \
-                     and transparency apply to it alone. It goes on the chosen layer (PDF is created \
-                     if missing), behind the drawing, with its bottom-left corner at the given point. \
-                     Real size: a sheet plotted at 1:100, metres, comes in at its true size. \
-                     Automatic resolution: the scan's own, else 200 DPI."
+                     (<name>_p<page>-<n>.png). With \"Transparent background — for dark viewport\" \
+                     black lines turn bright while colours (red, blue, green…) keep their hues, \
+                     with no white halos. Automatic resolution: the scan's own, else 300 DPI."
                 )
                 .into(),
             ))
             .submit_label(tr!("Inserisci", "Insert"))
             .cancel_label(tr!("Annulla", "Cancel"))
-            .width(560.0);
+            .width(580.0);
         AttachDialog { def, done: false, layers }
     }
 }
@@ -1375,15 +1398,28 @@ impl InteractiveCommand for AttachDialog {
         }
         let mode = ATTACH_MODES[get_choice(&m, "mode").min(ATTACH_MODES.len() - 1)].0;
         let unit = UNITS[get_choice(&m, "unit").min(UNITS.len() - 1)].0;
+        let preset_key = DPI_PRESETS[get_choice(&m, "dpi_preset").min(DPI_PRESETS.len() - 1)].0;
+        let custom_dpi = get_num(&m, "rdpi").filter(|d| *d > 0.0).unwrap_or(0.0);
+        let rdpi = match preset_key {
+            "CUSTOM" => custom_dpi,
+            "0" => custom_dpi, // if user typed a custom DPI while leaving Automatic, honour it
+            val => val.parse::<f64>().unwrap_or(0.0),
+        };
+        let style = PDF_STYLES[get_choice(&m, "style").min(PDF_STYLES.len() - 1)].0;
+        let boost = if get_bool(&m, "boost", false) { 1 } else { 0 };
+        let interp = if get_bool(&m, "interp", false) { 1 } else { 0 };
         deferred("PT_ATTACHPLACE", format!(
-            "{} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {}",
             mode,
             get_num(&m, "width").unwrap_or(0.0),
             get_num(&m, "dpi").unwrap_or(0.0),
             unit,
             get_num(&m, "mapscale").filter(|k| *k > 0.0).unwrap_or(1.0),
             get_num(&m, "page").filter(|p| *p >= 1.0).unwrap_or(1.0).round(),
-            get_num(&m, "rdpi").filter(|d| *d > 0.0).unwrap_or(0.0)
+            rdpi,
+            style,
+            boost,
+            interp
         ))
     }
 }
@@ -1590,6 +1626,7 @@ impl TranspDialog {
         let hex = crate::pixels::hex_color(color);
         let ink_hex = crate::pixels::hex_color(ink);
         let [r, g, b] = color;
+        let is_light_bg = r >= 200 && g >= 200 && b >= 200;
         let def = DialogDef::new(tr!("Colore trasparente", "Transparent colour"))
             .with_control(info(tr!(
                 format!("Colore scelto: {hex}  (R {r}, G {g}, B {b})"),
@@ -1608,10 +1645,37 @@ impl TranspDialog {
                 step: Some(1.0),
             })
             .with_control(DialogControl::Checkbox {
+                id: "soft".into(),
+                label: tr!(
+                    "Bordi sfumati senza alone (rimuove l'alone attorno a linee e testi)",
+                    "Soft edges without halo (removes the halo around lines and text)"
+                )
+                .into(),
+                default: true,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "hatch".into(),
+                label: tr!(
+                    "Preserva tratteggi chiari allo zoom-out (evita fabbricati neri nelle mappe)",
+                    "Keep light hatches at zoom-out (prevents solid black buildings in maps)"
+                )
+                .into(),
+                default: is_light_bg,
+            })
+            .with_control(DialogControl::Checkbox {
                 id: "area".into(),
                 label: tr!(
-                    "Solo l'area collegata al punto cliccato",
-                    "Only the area connected to the clicked point"
+                    "Solo l'area collegata al punto cliccato (es. solo margine esterno)",
+                    "Only the area connected to the clicked point (e.g. outer margin only)"
+                )
+                .into(),
+                default: false,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "dark".into(),
+                label: tr!(
+                    "Adatta linee a sfondo scuro del CAD (nero → bianco, mantiene i colori)",
+                    "Adapt lines for dark CAD background (black → white, keeps colours)"
                 )
                 .into(),
                 default: false,
@@ -1669,7 +1733,20 @@ impl InteractiveCommand for TranspDialog {
         };
         let tol = get_num(&m, "tol").unwrap_or(0.0).clamp(0.0, 100.0);
         let mode = if get_bool(&m, "area", false) { "AREA" } else { "ALL" };
-        let tint = if get_bool(&m, "tint", false) { " TINT" } else { "" };
+        let mut extra = String::new();
+        if get_bool(&m, "tint", false) {
+            extra.push_str(" TINT");
+        } else {
+            if get_bool(&m, "soft", true) {
+                extra.push_str(" SOFT");
+            }
+            if get_bool(&m, "hatch", false) {
+                extra.push_str(" HATCH");
+            }
+            if get_bool(&m, "dark", false) {
+                extra.push_str(" DARK");
+            }
+        }
         CommandStep::Dispatch(format!(
             "PT_TRANSPAPPLY {:X} {} {} {} {}{}",
             self.handle.value(),
@@ -1677,7 +1754,232 @@ impl InteractiveCommand for TranspDialog {
             self.y,
             tol,
             mode,
-            tint
+            extra
+        ))
+    }
+}
+
+// ── PT_APPEARANCE: fade / contrast / brightness + pixel quality filters ────
+
+const APPEARANCE_FILTERS: Options = &[
+    ("NONE", || tr!("Nessuna (solo dissolvenza / contrasto / luminosità)", "None (fade / contrast / brightness only)")),
+    ("DARK", || tr!("Adatta colori a sfondo scuro (mantieni i colori)", "Adapt colours for dark viewport (keep hues)")),
+    ("BOOST", || tr!("Rinforza linee sottili", "Strengthen thin lines")),
+    ("SCAN", || tr!("Pulisci scansione (auto-livelli carta e inchiostro)", "Clean scan (auto-levels paper and ink)")),
+    ("DARKBOOST", || tr!("Sfondo scuro + rinforza linee sottili", "Dark viewport + strengthen thin lines")),
+];
+
+pub struct AppearanceDialog {
+    handles: Vec<Handle>,
+    def: DialogDef,
+    done: bool,
+}
+
+impl AppearanceDialog {
+    pub fn new(handles: Vec<Handle>, first: &RasterImage) -> Self {
+        let name = commands::file_name_only(&first.file_path);
+        let title_info = if handles.len() == 1 {
+            tr!(format!("PDF/immagine: {name}"), format!("PDF/image: {name}"))
+        } else {
+            tr!(format!("{} immagini selezionate", handles.len()), format!("{} selected images", handles.len()))
+        };
+        let def = DialogDef::new(tr!("Aspetto e qualità", "Appearance and quality"))
+            .with_control(info(title_info))
+            .with_control(DialogControl::Number {
+                id: "fade".into(),
+                label: tr!("Dissolvenza % (0 = pieno, 50 = tenue sullo sfondo)", "Fade % (0 = full, 50 = subtle background)").into(),
+                default: first.fade as f64,
+                min: Some(0.0),
+                max: Some(100.0),
+                step: Some(5.0),
+            })
+            .with_control(DialogControl::Number {
+                id: "contrast".into(),
+                label: tr!("Contrasto (0–100, normale = 50)", "Contrast (0–100, normal = 50)").into(),
+                default: first.contrast as f64,
+                min: Some(0.0),
+                max: Some(100.0),
+                step: Some(5.0),
+            })
+            .with_control(DialogControl::Number {
+                id: "brightness".into(),
+                label: tr!("Luminosità (0–100, normale = 50)", "Brightness (0–100, normal = 50)").into(),
+                default: first.brightness as f64,
+                min: Some(0.0),
+                max: Some(100.0),
+                step: Some(5.0),
+            })
+            .with_control(choice(
+                "filter",
+                tr!("Filtro qualità pixel (facoltativo, crea copia PNG)", "Pixel quality filter (optional, creates PNG copy)"),
+                &labels(APPEARANCE_FILTERS),
+                0,
+            ))
+            .with_control(info(
+                tr!(
+                    "Dissolvenza, contrasto e luminosità sono istantanei e non creano file su disco: \
+                     ideali per attenuare il PDF sotto le linee CAD. I filtri qualità creano una copia \
+                     PNG elaborata (l'originale non cambia); Ctrl+Z annulla.",
+                    "Fade, contrast and brightness are instant and create no files on disk: ideal for \
+                     toning down the PDF under CAD lines. Quality filters create a processed PNG copy \
+                     (the original is unchanged); Ctrl+Z undoes."
+                )
+                .into(),
+            ))
+            .submit_label(tr!("Applica", "Apply"))
+            .cancel_label(tr!("Annulla", "Cancel"))
+            .width(540.0);
+        AppearanceDialog { handles, def, done: false }
+    }
+}
+
+impl InteractiveCommand for AppearanceDialog {
+    fn prompt(&self) -> String {
+        tr!("PT_APPEARANCE: imposta dissolvenza, contrasto e filtri nella finestra", "PT_APPEARANCE: set fade, contrast and filters in the dialog").into()
+    }
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::NeedPoint
+    }
+    fn on_enter(&mut self) -> CommandStep {
+        CommandStep::Cancel
+    }
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        (!self.done).then(|| self.def.clone())
+    }
+    fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
+        self.done = true;
+        let DialogResponse::Submitted(m) = response else {
+            return CommandStep::Cancel;
+        };
+        let fade = get_num(&m, "fade").unwrap_or(0.0).clamp(0.0, 100.0);
+        let contrast = get_num(&m, "contrast").unwrap_or(50.0).clamp(0.0, 100.0);
+        let brightness = get_num(&m, "brightness").unwrap_or(50.0).clamp(0.0, 100.0);
+        let filter = APPEARANCE_FILTERS[get_choice(&m, "filter").min(APPEARANCE_FILTERS.len() - 1)].0;
+        CommandStep::Dispatch(format!(
+            "PT_APPEARANCEAPPLY {} {} {} {} {}",
+            join_handles(&self.handles),
+            fade,
+            contrast,
+            brightness,
+            filter
+        ))
+    }
+}
+
+// ── PT_HIRES: re-render an existing PDF at higher DPI / clipped zone ───────
+
+pub struct HiresDialog {
+    handle: Handle,
+    def: DialogDef,
+    done: bool,
+}
+
+impl HiresDialog {
+    pub fn new(handle: Handle, detected_pdf: String, page: usize, has_outside_clip: bool, is_transp: bool) -> Self {
+        let style_default = if is_transp { 0 } else { 2 };
+        let mut def = DialogDef::new(tr!("Rigenera PDF ad alta risoluzione", "Re-render PDF at high resolution"))
+            .with_control(DialogControl::FilePicker {
+                id: "file".into(),
+                label: tr!("File PDF sorgente", "Source PDF file").into(),
+                default_path: detected_pdf,
+                filter_name: tr!("PDF", "PDF").into(),
+                extensions: vec!["pdf".into()],
+                save: false,
+            })
+            .with_control(DialogControl::Number {
+                id: "page".into(),
+                label: tr!("Pagina del PDF", "PDF page").into(),
+                default: page.max(1) as f64,
+                min: Some(1.0),
+                max: None,
+                step: Some(1.0),
+            })
+            .with_control(DialogControl::Number {
+                id: "dpi".into(),
+                label: tr!("Nuova risoluzione (DPI, es. 450 o 600)", "New resolution (DPI, e.g. 450 or 600)").into(),
+                default: if has_outside_clip { 600.0 } else { 450.0 },
+                min: Some(72.0),
+                max: Some(1200.0),
+                step: Some(50.0),
+            })
+            .with_control(choice("style", tr!("Aspetto del PDF", "PDF appearance"), &labels(PDF_STYLES), style_default))
+            .with_control(DialogControl::Checkbox {
+                id: "boost".into(),
+                label: tr!("Rinforza linee sottili (0,05–0,15 mm)", "Strengthen thin lines (0.05–0.15 mm)").into(),
+                default: false,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "interp".into(),
+                label: tr!("Smussa scansioni a bassa risoluzione", "Smooth low-resolution scans").into(),
+                default: false,
+            });
+        if has_outside_clip {
+            def = def.with_control(DialogControl::Checkbox {
+                id: "clip_only".into(),
+                label: tr!(
+                    "Rigenera solo la zona ritagliata (molto più veloce e nitida)",
+                    "Re-render clipped zone only (much faster and sharper)"
+                )
+                .into(),
+                default: true,
+            });
+        }
+        let def = def
+            .with_control(info(
+                tr!(
+                    "Rigenera il PNG dal PDF originale mantenendo posizione, scala, rotazione, \
+                     dissolvenza e ritaglio. Se il PDF è ritagliato, rigenerare solo la zona visibile \
+                     consente 600–1200 DPI anche su tavole A0 con file leggeri.",
+                    "Re-renders the PNG from the original PDF keeping position, scale, rotation, \
+                     fade and clip. When the PDF is clipped, re-rendering just the visible zone \
+                     allows 600–1200 DPI even on A0 sheets with lightweight files."
+                )
+                .into(),
+            ))
+            .submit_label(tr!("Rigenera", "Re-render"))
+            .cancel_label(tr!("Annulla", "Cancel"))
+            .width(560.0);
+        HiresDialog { handle, def, done: false }
+    }
+}
+
+impl InteractiveCommand for HiresDialog {
+    fn prompt(&self) -> String {
+        tr!("PT_HIRES: imposta risoluzione e opzioni nella finestra", "PT_HIRES: set resolution and options in the dialog").into()
+    }
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::NeedPoint
+    }
+    fn on_enter(&mut self) -> CommandStep {
+        CommandStep::Cancel
+    }
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        (!self.done).then(|| self.def.clone())
+    }
+    fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
+        self.done = true;
+        let DialogResponse::Submitted(m) = response else {
+            return CommandStep::Cancel;
+        };
+        let Some(path) = get_path(&m, "file") else {
+            return CommandStep::Cancel;
+        };
+        commands::set_pending_path(path);
+        let page = get_num(&m, "page").filter(|p| *p >= 1.0).unwrap_or(1.0).round();
+        let dpi = get_num(&m, "dpi").filter(|d| *d >= 72.0).unwrap_or(450.0);
+        let clip_only = if get_bool(&m, "clip_only", false) { 1 } else { 0 };
+        let style = PDF_STYLES[get_choice(&m, "style").min(PDF_STYLES.len() - 1)].0;
+        let boost = if get_bool(&m, "boost", false) { 1 } else { 0 };
+        let interp = if get_bool(&m, "interp", false) { 1 } else { 0 };
+        CommandStep::Dispatch(format!(
+            "PT_HIRESAPPLY {:X} {} {} {} {} {} {}",
+            self.handle.value(),
+            page,
+            dpi,
+            clip_only,
+            style,
+            boost,
+            interp
         ))
     }
 }
@@ -2068,8 +2370,15 @@ pub fn guide_sections() -> Vec<(&'static str, &'static str)> {
         (
             tr!("Inserisci PDF", "Insert PDF"),
             tr!(
-                "Scegli il PDF, la pagina e la risoluzione di lettura (0 = automatica). Funziona con disegni vettoriali, testi e scansioni. Dimensioni reali: indica la scala del disegno nel PDF (es. 1:100) e le unità del disegno, e la tavola entra nelle sue misure vere. Ogni PDF inserito diventa un PNG suo accanto al PDF, sul layer PDF, dietro al disegno.",
-                "Choose the PDF, the page and the reading resolution (0 = automatic). Works with vector drawings, text and scans. Real size: give the drawing's scale in the PDF (e.g. 1:100) and the drawing units, and the sheet comes in at its true size. Every PDF inserted becomes a PNG of its own next to the PDF, on layer PDF, behind the drawing."
+                "Scegli il PDF, la pagina, la qualità (automatica = 300 DPI o risoluzione della scansione) e l'aspetto: \"Sfondo trasparente — adatto a sfondo scuro\" elimina gli aloni bianchi e rende leggibili le linee nere mantenendo fedeli tutti i colori. Dimensioni reali: indica la scala 1:N e le unità del disegno. Ogni PDF diventa un PNG suo sul layer PDF, dietro al disegno.",
+                "Choose the PDF, page, quality (automatic = 300 DPI or the scan's resolution) and appearance: \"Transparent background — for dark viewport\" avoids white halos and makes black lines bright while keeping all colours true. Real size: give the 1:N scale and drawing units. Every PDF becomes a PNG of its own on layer PDF, behind the drawing."
+            ),
+        ),
+        (
+            tr!("Alta risoluzione (PT_HIRES)", "High resolution (PT_HIRES)"),
+            tr!(
+                "Rigenera un PDF già inserito a una risoluzione più alta (es. 450–1200 DPI) mantenendo posizione, scala, rotazione e ritaglio. Se il PDF è ritagliato, rigenera solo la zona visibile: velocissimo e nitidissimo anche su tavole A0.",
+                "Re-renders an already placed PDF at a higher resolution (e.g. 450–1200 DPI) keeping position, scale, rotation and clip. When the PDF is clipped, re-renders just the visible zone: fast and razor-sharp even on A0 sheets."
             ),
         ),
         (
@@ -2110,8 +2419,15 @@ pub fn guide_sections() -> Vec<(&'static str, &'static str)> {
         (
             tr!("Colore trasparente", "Transparent colour"),
             tr!(
-                "Clic sul PDF, poi sul colore da togliere (il bianco della carta, un rosso…). La trasparenza vale SOLO per il PDF scelto: gli altri PDF non cambiano, anche se vengono dallo stesso file. Tolleranza per i colori simili; \"Solo l'area\" toglie solo la zona collegata al punto. Si può ripetere per togliere più colori. Togli trasparenza la spegne.",
-                "Click the PDF, then the colour to drop (the paper's white, a red…). Transparency applies to the chosen PDF ONLY: other PDFs do not change, even when they come from the same file. Tolerance for similar colours; \"Area only\" drops just the region connected to the point. Repeat to drop more colours. Transparency off turns it off."
+                "Clic sul PDF, poi sul colore da togliere (il bianco della carta, un rosso…). La trasparenza vale SOLO per il PDF scelto. Con \"Bordi sfumati senza alone\" (attivo di serie) elimina l'alone bianco attorno a linee e testi mantenendo i colori. \"Solo l'area\" toglie solo la zona collegata. Togli trasparenza la spegne.",
+                "Click the PDF, then the colour to drop (the paper's white, a red…). Transparency applies to the chosen PDF ONLY. With \"Soft edges without halo\" (on by default) it removes the white halo around lines and text while keeping colours. \"Area only\" drops just the connected region. Transparency off turns it off."
+            ),
+        ),
+        (
+            tr!("Aspetto e qualità (PT_APPEARANCE)", "Appearance and quality (PT_APPEARANCE)"),
+            tr!(
+                "Regola dissolvenza (fade), contrasto e luminosità in modo istantaneo senza creare nuovi file (ideale per attenuare il PDF sotto le linee CAD), oppure applica filtri qualità: adattamento a sfondo scuro mantenendo i colori, rinforzo linee sottili o pulizia scansioni (auto-livelli).",
+                "Adjusts fade, contrast and brightness instantly without creating new files (ideal for toning down the PDF under CAD lines), or applies quality filters: dark-viewport adaptation keeping colours, thin-line boost or scan cleanup (auto-levels)."
             ),
         ),
         (

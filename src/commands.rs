@@ -50,6 +50,19 @@ fn take_pending_layer() -> Option<(String, bool)> {
     PENDING_LAYER.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+/// Whether the image being placed by PT_ATTACH already carries transparency
+/// (native transparent background from hayro / stripped white paper).
+static PENDING_TRANSP: Mutex<bool> = Mutex::new(false);
+
+fn set_pending_transp(on: bool) {
+    *PENDING_TRANSP.lock().unwrap_or_else(|e| e.into_inner()) = on;
+}
+
+fn take_pending_transp() -> bool {
+    let mut g = PENDING_TRANSP.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::replace(&mut *g, false)
+}
+
 /// Layer suggested for raster images.
 pub const RASTER_LAYER: &str = "PDF";
 
@@ -567,6 +580,44 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
             }
         }
 
+        "PT_APPEARANCE" | "PT_FADE" => {
+            let sel = selected_images(host);
+            if sel.is_empty() {
+                start_pick(host, "PT_APPEARANCEDLG", tr!("regolare l'aspetto di", "adjust the appearance of"));
+            } else {
+                start_appearance_dialog(host, sel);
+            }
+        }
+        "PT_APPEARANCEDLG" => {
+            if let Some(t) = args.first() {
+                start_appearance_dialog(host, parse_handles(t));
+            }
+        }
+        "PT_APPEARANCEAPPLY" => {
+            if !args.is_empty() {
+                appearance_apply(host, &args);
+            }
+        }
+
+        "PT_HIRES" => {
+            let sel = selected_images(host);
+            if sel.len() == 1 {
+                start_hires_dialog(host, sel[0]);
+            } else {
+                start_pick(host, "PT_HIRESDLG", tr!("rigenerare ad alta risoluzione", "re-render at high resolution"));
+            }
+        }
+        "PT_HIRESDLG" => {
+            if let Some(h) = args.first().and_then(|t| parse_handle(t)) {
+                start_hires_dialog(host, h);
+            }
+        }
+        "PT_HIRESAPPLY" => {
+            if !args.is_empty() {
+                hires_apply(host, &args);
+            }
+        }
+
         "PT_SIZE" => {
             let sel = selected_images(host);
             if sel.is_empty() {
@@ -619,9 +670,13 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
 
         "PT_CONVERT" => {
             if rest.is_empty() {
-                convert_underlays(host, None);
+                convert_underlays(host, None, 0.0);
+            } else if let Some(d) = num(args.first().copied()).filter(|v| *v >= 72.0 && *v <= 1200.0) {
+                let after = rest[args[0].len()..].trim().trim_matches('"');
+                let folder = (!after.is_empty()).then(|| Path::new(after));
+                convert_underlays(host, folder, d);
             } else {
-                convert_underlays(host, Some(Path::new(rest.trim().trim_matches('"'))));
+                convert_underlays(host, Some(Path::new(rest.trim().trim_matches('"'))), 0.0);
             }
         }
         "PT_CONVERTFIND" => {
@@ -629,7 +684,7 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
             let p = Path::new(rest.trim().trim_matches('"'));
             let folder = if p.is_dir() { Some(p.to_path_buf()) } else { p.parent().map(Path::to_path_buf) };
             match folder {
-                Some(f) if !rest.trim().is_empty() => convert_underlays(host, Some(&f)),
+                Some(f) if !rest.trim().is_empty() => convert_underlays(host, Some(&f), 0.0),
                 _ => host.push_error(tr!("PT_CONVERT: nessuna cartella scelta.", "PT_CONVERT: no folder chosen.")),
             }
         }
@@ -662,8 +717,9 @@ pub fn help_text() -> &'static str {
         "PDF Tools — pagine PDF (anche disegni vettoriali) come immagini nel disegno.\n\
          PT_GUIDE: guida rapida in una finestra.\n\
          PT_MANUAL: manuale d'uso in PDF, nella lingua del programma.\n\
-         PT_ATTACH: inserisce una pagina di un PDF (scelta pagina e risoluzione) in dimensioni reali 1:N, a schermo, per larghezza o 1 pixel = 1 unità.\n\
-         PT_CONVERT [cartella]: converte i PDF Underlay già nel disegno (es. da AutoCAD) in PDF del plugin, stessa posizione, scala, rotazione e ritaglio; cerca il PDF anche nella cartella del disegno.\n\
+         PT_ATTACH: inserisce una pagina di un PDF (scelta pagina, risoluzione, sfondo trasparente/scuro e rinforzo linee) in dimensioni reali 1:N, a schermo, per larghezza o 1 pixel = 1 unità.\n\
+         PT_HIRES: rigenera un PDF già inserito ad alta risoluzione (anche solo la zona ritagliata) mantenendo posizione, scala e ritaglio.\n\
+         PT_CONVERT [dpi] [cartella]: converte i PDF Underlay già nel disegno (es. da AutoCAD) in PDF del plugin, stessa posizione, scala, rotazione e ritaglio; cerca il PDF anche nella cartella del disegno.\n\
          PT_SIZE: scala con un fattore che calcoli tu, oppure larghezza, altezza o DPI.\n\
          PT_RESIZE: scala trascinando un angolo (proporzionale).\n\
          PT_ALIGN: allinea il PDF a due punti (sposta, ruota e scala).\n\
@@ -674,19 +730,21 @@ pub fn help_text() -> &'static str {
          PT_CLIPHOLE / PT_HOLEPOLY / PT_HOLEPL: nasconde l'interno.\n\
          PT_CUT / PT_CUTPOLY / PT_CUTPL: separa l'interno in un nuovo PDF spostabile.\n\
          PT_UNCLIP: toglie il ritaglio.\n\
-         PT_TRANSP: rende trasparente un colore cliccato sul PDF (bianco, rosso…) SOLO su quel PDF.\n\
+         PT_TRANSP: rende trasparente un colore cliccato sul PDF (bianco, rosso…), anche con bordi sfumati senza alone, SOLO su quel PDF.\n\
          PT_TRANSPOFF: toglie la trasparenza.\n\
+         PT_APPEARANCE (o PT_FADE): regola dissolvenza, contrasto, luminosità e filtri qualità (sfondo scuro mantenendo i colori, rinforzo linee sottili, pulizia scansioni).\n\
          PT_FRONT / PT_BACK: porta il PDF davanti o dietro (per vedere quello sotto attraverso la trasparenza).\n\
          PT_LIST: elenco con percorso, pixel, dimensioni e stato.\n\
          PT_PATH / PT_FIND: cambia il file su disco / cerca in una cartella i file spostati.\n\
-         PT_PURGE: sposta in una sottocartella le copie trasparenti non usate.\n\
+         PT_PURGE: sposta in una sottocartella le copie trasparenti/elaborate non usate.\n\
          PT_LANG AUTO|IT|EN|ES|FR|DE|PT: lingua del plugin (AUTO segue Open CAD Studio).\n\
          PT_DIAG ON|OFF: registro diagnostico.",
         "PDF Tools — PDF pages (vector drawings too) as images in the drawing.\n\
          PT_GUIDE: quick guide in a dialog.\n\
          PT_MANUAL: user manual as a PDF, in the program's language.\n\
-         PT_ATTACH: insert a PDF page (choose page and resolution) at real size 1:N, on screen, by width or 1 pixel = 1 unit.\n\
-         PT_CONVERT [folder]: convert the PDF underlays already in the drawing (e.g. from AutoCAD) into plugin PDFs, same place, scale, rotation and clip; also looks for the PDF in the drawing's folder.\n\
+         PT_ATTACH: insert a PDF page (choose page, resolution, transparent/dark background and thin-line boost) at real size 1:N, on screen, by width or 1 pixel = 1 unit.\n\
+         PT_HIRES: re-render an already placed PDF at high resolution (even just the clipped zone) keeping position, scale and clip.\n\
+         PT_CONVERT [dpi] [folder]: convert the PDF underlays already in the drawing (e.g. from AutoCAD) into plugin PDFs, same place, scale, rotation and clip; also looks for the PDF in the drawing's folder.\n\
          PT_SIZE: scale by a factor you work out, or to a width, height or DPI.\n\
          PT_RESIZE: scale by dragging a corner (proportional).\n\
          PT_ALIGN: align the PDF to two points (move, turn and scale).\n\
@@ -697,12 +755,13 @@ pub fn help_text() -> &'static str {
          PT_CLIPHOLE / PT_HOLEPOLY / PT_HOLEPL: hide the inside.\n\
          PT_CUT / PT_CUTPOLY / PT_CUTPL: split the inside off into a new, movable PDF.\n\
          PT_UNCLIP: remove the clip.\n\
-         PT_TRANSP: make a colour clicked on the PDF (white, red…) transparent on THAT PDF ONLY.\n\
+         PT_TRANSP: make a colour clicked on the PDF (white, red…) transparent, with soft halo-free edges, on THAT PDF ONLY.\n\
          PT_TRANSPOFF: turn transparency off.\n\
+         PT_APPEARANCE (or PT_FADE): adjust fade, contrast, brightness and quality filters (dark viewport keeping hues, thin-line boost, scan cleanup).\n\
          PT_FRONT / PT_BACK: bring the PDF to the front or send it behind (to see the one below through the transparency).\n\
          PT_LIST: list with path, pixels, size and status.\n\
          PT_PATH / PT_FIND: change the file on disk / search a folder for moved files.\n\
-         PT_PURGE: move unused transparent copies to a subfolder.\n\
+         PT_PURGE: move unused transparent/processed copies to a subfolder.\n\
          PT_LANG AUTO|IT|EN|ES|FR|DE|PT: plugin language (AUTO follows Open CAD Studio).\n\
          PT_DIAG ON|OFF: diagnostic log."
     )
@@ -871,17 +930,23 @@ fn attach_place(host: &mut dyn HostApi, args: &[&str]) {
     // so each PDF on the drawing can be clipped and made transparent alone).
     let page = num(args.get(5).copied()).filter(|p| *p >= 1.0).map(|p| p as usize).unwrap_or(1);
     let rdpi = num(args.get(6).copied()).filter(|d| *d > 0.0).unwrap_or(0.0);
+    let style = PdfStyle::parse(args.get(7).copied().unwrap_or("WHITE"));
+    let boost = args.get(8).is_some_and(|v| *v == "1" || v.eq_ignore_ascii_case("BOOST"));
+    let interp = args.get(9).is_some_and(|v| *v == "1" || v.eq_ignore_ascii_case("INTERP"));
     let mut pdf_note = String::new();
     let mut pdf_dpi = None;
+    let mut want_transp = false;
     let path = if is_pdf(&path) {
-        match pdf_to_image(host, Path::new(&path), page, rdpi) {
-            Ok((out, dpi, _, _)) => {
+        let out_path = crate::pixels::page_copy_path(Path::new(&path), page);
+        match pdf_to_image_opts(host, Path::new(&path), &out_path, page, rdpi, [0.0, 0.0, 1.0, 1.0], style, boost, interp) {
+            Ok((out, dpi, _, _, has_alpha)) => {
                 let name = file_name_only(&out).to_string();
                 pdf_note = tr!(
                     format!(" Dal PDF (pagina {page}): {name}, {} DPI.", fmt_len(dpi)),
                     format!(" From the PDF (page {page}): {name}, {} DPI.", fmt_len(dpi))
                 );
                 pdf_dpi = Some(dpi);
+                want_transp = has_alpha || style.is_transparent();
                 out
             }
             Err(e) => {
@@ -895,6 +960,7 @@ fn attach_place(host: &mut dyn HostApi, args: &[&str]) {
     } else {
         path
     };
+    set_pending_transp(want_transp);
     let p = Path::new(&path);
     let (w, h) = match imgsize::read_dims(p) {
         Ok(d) if d.0 > 0 && d.1 > 0 => d,
@@ -973,6 +1039,9 @@ fn attach_apply(host: &mut dyn HostApi, args: &[&str]) {
     let mut img = RasterImage::new(&path, Vector3::new(v[0], v[1], v[2]), w as f64, h as f64);
     img.u_vector = Vector3::new(px, 0.0, 0.0);
     img.v_vector = Vector3::new(0.0, px, 0.0);
+    if take_pending_transp() {
+        img.flags |= ImageDisplayFlags::TRANSPARENCY_ON;
+    }
     host.begin_undo_group("PT_ATTACH");
     let mut created = false;
     let mut assigned = false;
@@ -1045,29 +1114,115 @@ pub fn is_pdf(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
+/// Visual appearance chosen when rasterising a PDF page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdfStyle {
+    /// Transparent background + HSL lightness inversion keeping hues (best on dark CAD viewport).
+    DarkTransp,
+    /// Transparent background, original colours.
+    Transp,
+    /// Classic opaque white sheet, original colours.
+    White,
+}
+
+impl PdfStyle {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "DARK" | "DARK_TRANSP" => PdfStyle::DarkTransp,
+            "TRANSP" | "TRANSPARENT" => PdfStyle::Transp,
+            _ => PdfStyle::White,
+        }
+    }
+    pub fn is_transparent(self) -> bool {
+        matches!(self, PdfStyle::DarkTransp | PdfStyle::Transp)
+    }
+}
+
 /// Render page `page` (1-based) of a PDF at `dpi` (0 = automatic) into a new
-/// PNG next to it, `<name>_p<page>-<n>.png`. Returns the PNG path and the
-/// resolution used.
-/// Also returns the page size in points and the picture size in pixels.
+/// PNG next to it, `<name>_p<page>-<n>.png`. Returns the PNG path, the
+/// resolution used, the page size in points, and the pixel size.
 fn pdf_to_image(host: &mut dyn HostApi, pdf: &Path, page: usize, dpi: f64) -> Result<(String, f64, (f64, f64), (u32, u32)), String> {
+    let out = crate::pixels::page_copy_path(pdf, page);
+    let (path, dpi, page_pt, dims, _) =
+        pdf_to_image_opts(host, pdf, &out, page, dpi, [0.0, 0.0, 1.0, 1.0], PdfStyle::White, false, false)?;
+    Ok((path, dpi, page_pt, dims))
+}
+
+/// Full-featured PDF rasterisation with transparent background, dark-viewport
+/// hue-preserving inversion, thin-line boost, interpolation control and
+/// optional sub-region cropping.
+#[allow(clippy::too_many_arguments)]
+fn pdf_to_image_opts(
+    host: &mut dyn HostApi,
+    pdf: &Path,
+    out: &Path,
+    page: usize,
+    dpi: f64,
+    region_uv: [f64; 4],
+    style: PdfStyle,
+    boost_lines: bool,
+    force_interp: bool,
+) -> Result<(String, f64, (f64, f64), (u32, u32), bool), String> {
+    let (path, dpi, page_pt, dims, has_alpha, _) =
+        pdf_to_image_region(host, pdf, out, page, dpi, region_uv, style, boost_lines, force_interp)?;
+    Ok((path, dpi, page_pt, dims, has_alpha))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pdf_to_image_region(
+    host: &mut dyn HostApi,
+    pdf: &Path,
+    out: &Path,
+    page: usize,
+    dpi: f64,
+    region_uv: [f64; 4],
+    style: PdfStyle,
+    boost_lines: bool,
+    force_interp: bool,
+) -> Result<(String, f64, (f64, f64), (u32, u32), bool, [f64; 4]), String> {
     let data = std::fs::read(pdf).map_err(|e| e.to_string())?;
     let dpi = if dpi > 0.0 { dpi } else { crate::render::auto_dpi(&data) };
     host.push_info(&tr!(
         format!("PDF: lettura della pagina {page} di {} a {} DPI, attendere…", file_name_only(&pdf.to_string_lossy()), fmt_len(dpi)),
         format!("PDF: reading page {page} of {} at {} DPI, please wait…", file_name_only(&pdf.to_string_lossy()), fmt_len(dpi))
     ));
-    let r = crate::render::render_page(&data, page.saturating_sub(1), dpi)?;
+    let opts = crate::render::RenderOptions {
+        transparent_bg: style.is_transparent(),
+        hinting: true,
+        force_image_interpolation: force_interp,
+    };
+    let mut r = crate::render::render_page_region(&data, page.saturating_sub(1), dpi, region_uv, opts)?;
     drop(data);
-    crate::diag::log(&format!("PDF {} p{page}: {}x{} at {} dpi", pdf.display(), r.w, r.h, r.dpi));
-    let out = crate::pixels::page_copy_path(pdf, page);
-    let grey = r.rgba.chunks_exact(4).all(|c| c[0] == c[1] && c[1] == c[2]);
+    let mut pic = crate::pixels::Rgba { w: r.w, h: r.h, px: &mut r.rgba };
+    if style.is_transparent() {
+        crate::pixels::strip_opaque_white_sheet(&mut pic);
+        crate::pixels::soften_hatches_for_mipmaps(&mut pic);
+    }
+    if style == PdfStyle::DarkTransp {
+        crate::pixels::invert_for_dark_bg(&mut pic);
+    }
+    if boost_lines {
+        crate::pixels::boost_thin_lines(&mut pic);
+    }
+    if style.is_transparent() {
+        crate::pixels::bleed_transparent_rgb(&mut pic, 2);
+    }
+    let has_alpha = r.rgba.chunks_exact(4).any(|c| c[3] < 255);
+    crate::diag::log(&format!(
+        "PDF {} p{page}: {}x{} at {} dpi (style={style:?}, boost={boost_lines}, alpha={has_alpha})",
+        pdf.display(),
+        r.w,
+        r.h,
+        r.dpi
+    ));
+    let grey = !has_alpha && r.rgba.chunks_exact(4).all(|c| c[0] == c[1] && c[1] == c[2]);
     if grey {
         let l: Vec<u8> = r.rgba.chunks_exact(4).map(|c| c[0]).collect();
-        save_png_as(host, &out, r.w, r.h, &l, image::ExtendedColorType::L8)?;
+        save_png_as(host, out, r.w, r.h, &l, image::ExtendedColorType::L8)?;
     } else {
-        save_png(host, &out, r.w, r.h, &r.rgba)?;
+        save_png(host, out, r.w, r.h, &r.rgba)?;
     }
-    Ok((out.to_string_lossy().into_owned(), r.dpi, r.page_pt, (r.w, r.h)))
+    Ok((out.to_string_lossy().into_owned(), r.dpi, r.page_pt, (r.w, r.h), has_alpha, r.region_uv))
 }
 
 /// Put images in front of everything else (the host's `DRAWORDER FRONT`),
@@ -1389,13 +1544,15 @@ fn transp_pick(host: &mut dyn HostApi, args: &[&str]) {
     host.start_interactive(Box::new(tools::TranspDialog::new(h, x, y, [c[0], c[1], c[2]], lossy, layer, ink)));
 }
 
-/// `PT_TRANSPAPPLY <handle> <x> <y> <tolerance_%> ALL|AREA [TINT]` — file
+/// `PT_TRANSPAPPLY <handle> <x> <y> <tolerance_%> ALL|AREA [TINT|SOFT]` — file
 /// pixel coordinates of the chosen colour. `TINT`: everything else takes the
 /// colour of the image's layer, with soft edges (`pixels::tint_soft`).
+/// `SOFT`: decontaminate the anti-aliased fringe (`pixels::make_transparent_soft`)
+/// so lines keep their colours without a white halo.
 fn transp_apply(host: &mut dyn HostApi, args: &[&str]) {
     let usage = tr!(
-        "Uso: PT_TRANSPAPPLY <handle> <x> <y> <tolleranza_%> ALL|AREA [TINT]",
-        "Usage: PT_TRANSPAPPLY <handle> <x> <y> <tolerance_%> ALL|AREA [TINT]"
+        "Uso: PT_TRANSPAPPLY <handle> <x> <y> <tolleranza_%> ALL|AREA [TINT|SOFT]",
+        "Usage: PT_TRANSPAPPLY <handle> <x> <y> <tolerance_%> ALL|AREA [TINT|SOFT]"
     );
     let h = args.first().and_then(|t| parse_handle(t));
     let (x, y, tol) = (num(args.get(1).copied()), num(args.get(2).copied()), num(args.get(3).copied()));
@@ -1404,7 +1561,11 @@ fn transp_apply(host: &mut dyn HostApi, args: &[&str]) {
         return;
     };
     let area = args.get(4).is_some_and(|m| m.eq_ignore_ascii_case("AREA"));
-    let tint = args.get(5).is_some_and(|m| m.eq_ignore_ascii_case("TINT"));
+    let extra: Vec<&str> = args.iter().skip(5).copied().collect();
+    let tint = extra.iter().any(|m| m.eq_ignore_ascii_case("TINT"));
+    let soft = extra.iter().any(|m| m.eq_ignore_ascii_case("SOFT"));
+    let hatch = extra.iter().any(|m| m.eq_ignore_ascii_case("HATCH"));
+    let dark = extra.iter().any(|m| m.eq_ignore_ascii_case("DARK"));
     crate::diag::log(&format!("PT_TRANSPAPPLY {args:?}"));
     let Some((img, path)) = transp_source(host, h) else { return };
     let layer = if img.common.layer.is_empty() { "0".to_string() } else { img.common.layer.clone() };
@@ -1422,9 +1583,24 @@ fn transp_apply(host: &mut dyn HostApi, args: &[&str]) {
     let tol8 = crate::pixels::tol_from_percent(tol);
     let changed = if tint {
         crate::pixels::tint_soft(&mut pic, key, tol8, ink)
+    } else if soft {
+        crate::pixels::make_transparent_soft(&mut pic, key, tol8, area.then_some((x, y)))
     } else {
-        crate::pixels::make_transparent(&mut pic, key, tol8, area.then_some((x, y)))
+        let n = crate::pixels::make_transparent(&mut pic, key, tol8, area.then_some((x, y)));
+        if n > 0 {
+            crate::pixels::bleed_transparent_rgb(&mut pic, 2);
+        }
+        n
     };
+    if changed > 0 && !tint {
+        if hatch && !area {
+            crate::pixels::soften_hatches_for_mipmaps(&mut pic);
+        }
+        if dark {
+            crate::pixels::invert_for_dark_bg(&mut pic);
+            crate::pixels::bleed_transparent_rgb(&mut pic, 2);
+        }
+    }
     crate::diag::log(&format!("  {w}x{hh}: {changed} pixels close to {key:?}"));
     if changed == 0 {
         host.push_info(tr!(
@@ -1497,39 +1673,395 @@ fn transp_apply(host: &mut dyn HostApi, args: &[&str]) {
     ));
 }
 
-/// Turn transparency off (the copy keeps its colours, so the picture shows
-/// as it was).
+/// Turn transparency off and restore the exact original opaque picture
+/// (avoiding Open CAD Studio's max-alpha mipmap dilation on leftover alpha=0
+/// pixels in `_trasp-N.png` copies). When the original file exists next to a
+/// `_trasp-N.png` copy, the image is relinked back to it; otherwise the image
+/// is flattened onto opaque white (`alpha = 255` everywhere).
 fn transp_off(host: &mut dyn HostApi, handles: &[Handle]) {
-    let mut edits = Vec::new();
+    let dir = dwg_dir(host);
+    let mut done = 0usize;
+    let mut restored_orig = 0usize;
+    let mut fresh = Vec::new();
+    let mut any_candidate = false;
+
+    host.begin_undo_group("PT_TRANSPOFF");
     for h in handles {
-        if let Some(mut img) = fetch(host, *h) {
-            if img.flags.contains(ImageDisplayFlags::TRANSPARENCY_ON) {
-                img.flags &= !ImageDisplayFlags::TRANSPARENCY_ON;
-                edits.push(img);
+        let Some(mut img) = fetch(host, *h) else { continue };
+        let resolved = resolve(&img.file_path, dir.as_deref());
+        let is_trasp_file = resolved.as_deref().is_some_and(crate::pixels::is_trasp_copy);
+        let has_flag = img.flags.contains(ImageDisplayFlags::TRANSPARENCY_ON);
+        if !has_flag && !is_trasp_file {
+            continue;
+        }
+        any_candidate = true;
+        img.flags &= !ImageDisplayFlags::TRANSPARENCY_ON;
+
+        // 1. Best case: restore the untouched original file right next to `_trasp-N.png`.
+        if let Some(orig) = resolved.as_deref().and_then(crate::pixels::original_before_trasp) {
+            let orig_s = orig.to_string_lossy().into_owned();
+            let dims = imgsize::read_dims(&orig).ok();
+            if let Some(nh) = replace_image(host, img, &orig_s, dims, false) {
+                fresh.push(nh);
+                done += 1;
+                restored_orig += 1;
+            }
+            continue;
+        }
+
+        // 2. Fallback (e.g. PDF inserted natively transparent): flatten onto white
+        //    so every pixel has alpha = 255 and mipmaps average smoothly again.
+        if let Some(src) = resolved {
+            if let Ok((w, hh, mut px)) = decode_rgba(&src, false) {
+                let has_alpha = px.chunks_exact(4).any(|p| p[3] < 255);
+                if has_alpha {
+                    let mut pic = crate::pixels::Rgba { w, h: hh, px: &mut px };
+                    crate::pixels::flatten_onto(&mut pic, [255, 255, 255]);
+                    let out = crate::pixels::opaque_copy_path(&src);
+                    if save_png(host, &out, w, hh, &px).is_ok() {
+                        let out_s = out.to_string_lossy().into_owned();
+                        if let Some(nh) = replace_image(host, img, &out_s, Some((w, hh)), false) {
+                            fresh.push(nh);
+                            done += 1;
+                        }
+                        continue;
+                    }
+                }
             }
         }
+
+        // 3. Last resort (file missing on disk): at least clear the display flag.
+        let handle = img.common.handle;
+        if host.update_entity(EntityType::RasterImage(img)) {
+            fresh.push(handle);
+            done += 1;
+        }
     }
-    if edits.is_empty() {
+    host.end_undo_group();
+
+    if !any_candidate {
         host.push_info(tr!(
             "PT_TRANSPOFF: nessuna immagine con trasparenza attiva tra quelle scelte.",
             "PT_TRANSPOFF: none of the chosen images has transparency on."
         ));
         return;
     }
-    host.begin_undo_group("PT_TRANSPOFF");
-    let mut done = 0;
-    for img in edits {
-        if host.update_entity(EntityType::RasterImage(img)) {
-            done += 1;
-        }
-    }
-    host.end_undo_group();
     if done > 0 {
         host.set_dirty();
+        let _ = host.set_selection(&fresh);
     }
+    if restored_orig > 0 {
+        host.push_info(&tr!(
+            format!("PT_TRANSPOFF: trasparenza tolta e immagine originale ripristinata su {done} immagine/i."),
+            format!("PT_TRANSPOFF: transparency turned off and original image restored on {done} image(s).")
+        ));
+    } else {
+        host.push_info(&tr!(
+            format!("PT_TRANSPOFF: trasparenza tolta (sfondo bianco opaco ripristinato) su {done} immagine/i."),
+            format!("PT_TRANSPOFF: transparency turned off (opaque white background restored) on {done} image(s).")
+        ));
+    }
+}
+
+// ── PT_APPEARANCE: fade / contrast / brightness + pixel quality filters ────
+
+fn start_appearance_dialog(host: &mut dyn HostApi, handles: Vec<Handle>) {
+    let first = handles.iter().find_map(|h| fetch(host, *h));
+    let Some(first) = first else {
+        host.push_error(tr!("PT_APPEARANCE: nessuna immagine raster valida.", "PT_APPEARANCE: no valid raster image."));
+        return;
+    };
+    host.start_interactive(Box::new(tools::AppearanceDialog::new(handles, &first)));
+}
+
+/// `PT_APPEARANCEAPPLY <handles> <fade> <contrast> <brightness> <filter>`
+/// where `<filter>` is `NONE | DARK | BOOST | SCAN | DARKBOOST`.
+fn appearance_apply(host: &mut dyn HostApi, args: &[&str]) {
+    let usage = tr!(
+        "Uso: PT_APPEARANCEAPPLY <handle,...> <dissolvenza> <contrasto> <luminosità> NONE|DARK|BOOST|SCAN|DARKBOOST",
+        "Usage: PT_APPEARANCEAPPLY <handle,...> <fade> <contrast> <brightness> NONE|DARK|BOOST|SCAN|DARKBOOST"
+    );
+    if args.len() < 4 {
+        host.push_error(usage);
+        return;
+    }
+    let handles = parse_handles(args[0]);
+    let (Some(fade), Some(contrast), Some(brightness)) = (num(Some(args[1])), num(Some(args[2])), num(Some(args[3]))) else {
+        host.push_error(usage);
+        return;
+    };
+    let fade = fade.round().clamp(0.0, 100.0) as u8;
+    let contrast = contrast.round().clamp(0.0, 100.0) as u8;
+    let brightness = brightness.round().clamp(0.0, 100.0) as u8;
+    let filter = args.get(4).copied().unwrap_or("NONE").to_ascii_uppercase();
+
+    if filter == "NONE" {
+        let mut edits = Vec::new();
+        for h in &handles {
+            if let Some(mut img) = fetch(host, *h) {
+                img.fade = fade;
+                img.contrast = contrast;
+                img.brightness = brightness;
+                edits.push(img);
+            }
+        }
+        if edits.is_empty() {
+            host.push_error(tr!("PT_APPEARANCE: nessuna immagine raster valida.", "PT_APPEARANCE: no valid raster image."));
+            return;
+        }
+        host.begin_undo_group("PT_APPEARANCE");
+        let mut done = 0;
+        for img in edits {
+            if host.update_entity(EntityType::RasterImage(img)) {
+                done += 1;
+            }
+        }
+        host.end_undo_group();
+        if done > 0 {
+            host.set_dirty();
+            host.push_info(&tr!(
+                format!("PT_APPEARANCE: aspetto aggiornato su {done} immagine/i (dissolvenza {fade}%, contrasto {contrast}, luminosità {brightness})."),
+                format!("PT_APPEARANCE: appearance updated on {done} image(s) (fade {fade}%, contrast {contrast}, brightness {brightness}).")
+            ));
+        } else {
+            host.push_error(tr!(
+                "PT_APPEARANCE: nessuna immagine modificata (layer bloccato?).",
+                "PT_APPEARANCE: no image changed (locked layer?)."
+            ));
+        }
+        return;
+    }
+
+    let dir = dwg_dir(host);
+    let mut done = 0usize;
+    let mut fresh = Vec::new();
+    let mut last_name = String::new();
+    for h in &handles {
+        let Some(mut img) = fetch(host, *h) else { continue };
+        let Some(src) = resolve(&img.file_path, dir.as_deref()) else {
+            let p = img.file_path.clone();
+            host.push_error(&tr!(
+                format!("PT_APPEARANCE: file non trovato: \"{p}\". Ricollegalo prima con PT_PATH o PT_FIND."),
+                format!("PT_APPEARANCE: file not found: \"{p}\". Relink it first with PT_PATH or PT_FIND.")
+            ));
+            continue;
+        };
+        let Some((w, hh, mut px)) = decode_or_report(host, &src, false) else { continue };
+        let mut pic = crate::pixels::Rgba { w, h: hh, px: &mut px };
+        let mut want_transp = img.flags.contains(ImageDisplayFlags::TRANSPARENCY_ON);
+        match filter.as_str() {
+            "DARK" => {
+                if !want_transp && crate::pixels::strip_opaque_white_sheet(&mut pic) {
+                    want_transp = true;
+                }
+                crate::pixels::invert_for_dark_bg(&mut pic);
+                if want_transp {
+                    crate::pixels::bleed_transparent_rgb(&mut pic, 2);
+                }
+            }
+            "BOOST" => {
+                crate::pixels::boost_thin_lines(&mut pic);
+            }
+            "SCAN" => {
+                crate::pixels::clean_scan_levels(&mut pic);
+            }
+            "DARKBOOST" => {
+                if !want_transp && crate::pixels::strip_opaque_white_sheet(&mut pic) {
+                    want_transp = true;
+                }
+                crate::pixels::invert_for_dark_bg(&mut pic);
+                crate::pixels::boost_thin_lines(&mut pic);
+                if want_transp {
+                    crate::pixels::bleed_transparent_rgb(&mut pic, 2);
+                }
+            }
+            _ => {
+                host.push_error(usage);
+                return;
+            }
+        }
+        let out = crate::pixels::enhanced_copy_path(&src);
+        if let Err(e) = save_png(host, &out, w, hh, &px) {
+            host.push_error(&tr!(
+                format!("PT_APPEARANCE: impossibile salvare \"{}\": {e}", out.display()),
+                format!("PT_APPEARANCE: cannot save \"{}\": {e}", out.display())
+            ));
+            continue;
+        }
+        drop(px);
+        img.fade = fade;
+        img.contrast = contrast;
+        img.brightness = brightness;
+        let out_s = out.to_string_lossy().into_owned();
+        last_name = file_name_only(&out_s).to_string();
+        host.begin_undo_group("PT_APPEARANCE");
+        if let Some(nh) = replace_image(host, img, &out_s, Some((w, hh)), want_transp) {
+            fresh.push(nh);
+            done += 1;
+        }
+        host.end_undo_group();
+    }
+    if done > 0 {
+        host.set_dirty();
+        let _ = host.set_selection(&fresh);
+        host.push_info(&tr!(
+            format!("PT_APPEARANCE: filtro applicato su {done} immagine/i (copia salvata: {last_name}; dissolvenza {fade}%, contrasto {contrast}, luminosità {brightness})."),
+            format!("PT_APPEARANCE: filter applied to {done} image(s) (copy saved: {last_name}; fade {fade}%, contrast {contrast}, brightness {brightness}).")
+        ));
+    }
+}
+
+// ── PT_HIRES: re-render an existing PDF (full page or clipped region) ──────
+
+fn start_hires_dialog(host: &mut dyn HostApi, handle: Handle) {
+    let Some(img) = fetch(host, handle) else {
+        host.push_error(tr!("PT_HIRES: l'entità non è un'immagine raster.", "PT_HIRES: the entity is not a raster image."));
+        return;
+    };
+    let dir = dwg_dir(host);
+    let resolved = resolve(&img.file_path, dir.as_deref()).unwrap_or_else(|| PathBuf::from(&img.file_path));
+    let (pdf_path, page) = match crate::pixels::infer_pdf_source(&resolved) {
+        Some((p, pg)) if p.is_file() => (p.to_string_lossy().into_owned(), pg),
+        Some((_, pg)) => (String::new(), pg),
+        None => (String::new(), 1),
+    };
+    let has_outside_clip = clip_active(&img) && img.clip_boundary.clip_mode == ClipMode::Outside;
+    let is_transp = img.flags.contains(ImageDisplayFlags::TRANSPARENCY_ON);
+    host.start_interactive(Box::new(tools::HiresDialog::new(
+        handle,
+        pdf_path,
+        page,
+        has_outside_clip,
+        is_transp,
+    )));
+}
+
+/// `PT_HIRESAPPLY <handle> <page> <dpi> <clip_only:0|1> <style> <boost:0|1> <interp:0|1>`
+fn hires_apply(host: &mut dyn HostApi, args: &[&str]) {
+    let usage = tr!(
+        "Uso: PT_HIRESAPPLY <handle> <pagina> <dpi> <solo_ritaglio:0|1> DARK|TRANSP|WHITE <rinforza:0|1> <interp:0|1>",
+        "Usage: PT_HIRESAPPLY <handle> <page> <dpi> <clip_only:0|1> DARK|TRANSP|WHITE <boost:0|1> <interp:0|1>"
+    );
+    let Some(h) = args.first().and_then(|t| parse_handle(t)) else {
+        host.push_error(usage);
+        return;
+    };
+    let Some(pdf_str) = take_pending_path() else {
+        host.push_error(tr!("PT_HIRES: nessun file PDF scelto.", "PT_HIRES: no PDF file chosen."));
+        return;
+    };
+    let pdf_path = PathBuf::from(&pdf_str);
+    if !pdf_path.is_file() {
+        host.push_error(&tr!(
+            format!("PT_HIRES: il file PDF \"{pdf_str}\" non esiste."),
+            format!("PT_HIRES: the PDF file \"{pdf_str}\" does not exist.")
+        ));
+        return;
+    }
+    let page = num(args.get(1).copied()).filter(|p| *p >= 1.0).map(|p| p as usize).unwrap_or(1);
+    let dpi = num(args.get(2).copied()).filter(|d| *d >= 72.0).unwrap_or(450.0);
+    let clip_only = args.get(3).is_some_and(|v| *v == "1");
+    let style = PdfStyle::parse(args.get(4).copied().unwrap_or("WHITE"));
+    let boost = args.get(5).is_some_and(|v| *v == "1");
+    let interp = args.get(6).is_some_and(|v| *v == "1");
+
+    let Some(old) = fetch(host, h) else {
+        host.push_error(tr!("PT_HIRES: l'entità non è un'immagine raster.", "PT_HIRES: the entity is not a raster image."));
+        return;
+    };
+    let f = frame(&old);
+    let has_outside_clip = clip_active(&old) && old.clip_boundary.clip_mode == ClipMode::Outside;
+    let old_visible = visible_px(&old);
+    let want_region = clip_only && has_outside_clip;
+    let region_uv = if want_region {
+        match geom::bbox(&old_visible) {
+            Some((lo, hi)) if f.w > 0.0 && f.h > 0.0 => {
+                let u0 = (lo[0] / f.w).clamp(0.0, 1.0);
+                let v0 = (lo[1] / f.h).clamp(0.0, 1.0);
+                let u1 = (hi[0] / f.w).clamp(0.0, 1.0);
+                let v1 = (hi[1] / f.h).clamp(0.0, 1.0);
+                // 1% safety margin so clip edges never touch the tile border.
+                let pad_u = (u1 - u0) * 0.01;
+                let pad_v = (v1 - v0) * 0.01;
+                [(u0 - pad_u).max(0.0), (v0 - pad_v).max(0.0), (u1 + pad_u).min(1.0), (v1 + pad_v).min(1.0)]
+            }
+            _ => [0.0, 0.0, 1.0, 1.0],
+        }
+    } else {
+        [0.0, 0.0, 1.0, 1.0]
+    };
+
+    let dir = dwg_dir(host);
+    let base_for_name = resolve(&old.file_path, dir.as_deref()).unwrap_or_else(|| crate::pixels::page_copy_path(&pdf_path, page));
+    let out_path = crate::pixels::hires_copy_path(&base_for_name);
+    let (out_s, used_dpi, _, (nw, nh), has_alpha, actual_uv) =
+        match pdf_to_image_region(host, &pdf_path, &out_path, page, dpi, region_uv, style, boost, interp) {
+            Ok(r) => r,
+            Err(e) => {
+                host.push_error(&tr!(
+                    format!("PT_HIRES: impossibile leggere il PDF \"{}\": {e}.", file_name_only(&pdf_str)),
+                    format!("PT_HIRES: cannot read the PDF \"{}\": {e}.", file_name_only(&pdf_str))
+                ));
+                return;
+            }
+        };
+
+    let old_handle = old.common.handle;
+    let mut img = old;
+    img.file_path = out_s.clone();
+    img.definition_handle = None;
+    img.definition_reactor_handle = None;
+    img.common.handle = Handle::NULL;
+    img.common.reactors.clear();
+    img.common.xdictionary_handle = None;
+    if has_alpha || style.is_transparent() {
+        img.flags |= ImageDisplayFlags::TRANSPARENCY_ON;
+    } else {
+        img.flags &= !ImageDisplayFlags::TRANSPARENCY_ON;
+    }
+    let (nw_f, nh_f) = (nw as f64, nh as f64);
+    if want_region {
+        let sub = f.subregion(actual_uv, nw_f, nh_f);
+        img.insertion_point = v3(sub.ins);
+        img.u_vector = v3(sub.u);
+        img.v_vector = v3(sub.v);
+        img.size = Vector2::new(nw_f, nh_f);
+        let mapped = geom::remap_px_to_subregion(&old_visible, f.w, f.h, actual_uv, nw_f, nh_f);
+        if let Some(shape) = geom::shape_from_px(nh_f, &mapped) {
+            set_shape(&mut img, &shape, ClipMode::Outside);
+        } else {
+            img.clear_clip();
+        }
+    } else if f.w > 0.0 && f.h > 0.0 {
+        let kx = f.w / nw_f;
+        let ky = f.h / nh_f;
+        img.u_vector = img.u_vector * kx;
+        img.v_vector = img.v_vector * ky;
+        img.size = Vector2::new(nw_f, nh_f);
+        let verts = geom::rescale_clip(&clip_verts(&img), f.w, f.h, nw_f, nh_f);
+        img.clip_boundary.vertices = verts.into_iter().map(|p| Vector2::new(p[0], p[1])).collect();
+    }
+
+    host.begin_undo_group("PT_HIRES");
+    let nh_handle = host.add_entity(EntityType::RasterImage(img));
+    if nh_handle.is_null() {
+        host.end_undo_group();
+        host.push_error(tr!(
+            "PT_HIRES: il CAD non ha accettato la nuova immagine (layer bloccato?).",
+            "PT_HIRES: the CAD did not accept the new image (locked layer?)."
+        ));
+        return;
+    }
+    let _ = host.set_selection(&[nh_handle]).is_ok() && host.execute_command(&format!("DRAWORDER ABOVE {}", hex(old_handle)));
+    host.remove_entity(old_handle);
+    host.end_undo_group();
+    host.set_dirty();
+    let _ = host.set_selection(&[nh_handle]);
+    let name = file_name_only(&out_s);
+    let zone = if want_region { tr!(" (solo zona ritagliata)", " (clipped zone only)") } else { "" };
     host.push_info(&tr!(
-        format!("PT_TRANSPOFF: trasparenza tolta da {done} immagine/i."),
-        format!("PT_TRANSPOFF: transparency turned off on {done} image(s).")
+        format!("PT_HIRES: rigenerata {name} ({nw}×{nh} px, {} DPI{zone}).", fmt_len(used_dpi)),
+        format!("PT_HIRES: re-rendered {name} ({nw}×{nh} px, {} DPI{zone}).", fmt_len(used_dpi))
     ));
 }
 
@@ -2327,7 +2859,7 @@ fn is_pdf_name(name: &str) -> bool {
 /// PDF at the path stored in the drawing, and can be cut and made
 /// transparent. The PDF is looked for at the stored path, next to the
 /// drawing and, when given, in `folder` and its subfolders.
-fn convert_underlays(host: &mut dyn HostApi, folder: Option<&Path>) {
+fn convert_underlays(host: &mut dyn HostApi, folder: Option<&Path>, dpi: f64) {
     let sel = host.selection();
     let mut list = pdf_underlays(host, &sel);
     if list.is_empty() && !sel.is_empty() {
@@ -2364,7 +2896,7 @@ fn convert_underlays(host: &mut dyn HostApi, folder: Option<&Path>) {
             missing.push(stored);
             continue;
         };
-        match convert_one(host, &u, &pdf, page) {
+        match convert_one(host, &u, &pdf, page, dpi) {
             Ok(h) => done.push(h),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
@@ -2407,11 +2939,11 @@ fn convert_underlays(host: &mut dyn HostApi, folder: Option<&Path>) {
 
 /// One underlay → one picture, put in its place in the draw order; the
 /// underlay is erased. Returns the picture's handle.
-fn convert_one(host: &mut dyn HostApi, u: &Underlay, pdf: &Path, page: usize) -> Result<Handle, String> {
+fn convert_one(host: &mut dyn HostApi, u: &Underlay, pdf: &Path, page: usize, dpi: f64) -> Result<Handle, String> {
     if u.normal.z < 0.999_999 {
         return Err(tr!("underlay non sul piano XY, saltato", "underlay not in the XY plane, skipped").into());
     }
-    let (png, _dpi, page_pt, (w, h)) = pdf_to_image(host, pdf, page, 0.0)?;
+    let (png, _dpi, page_pt, (w, h)) = pdf_to_image(host, pdf, page, dpi)?;
     let page_in = (page_pt.0 / 72.0, page_pt.1 / 72.0);
     let place = geom::UnderlayPlace {
         ins: [u.insertion_point.x, u.insertion_point.y, u.insertion_point.z],
@@ -2423,6 +2955,7 @@ fn convert_one(host: &mut dyn HostApi, u: &Underlay, pdf: &Path, page: usize) ->
     let mut img = RasterImage::new(&png, v3(f.ins), w as f64, h as f64);
     img.u_vector = v3(f.u);
     img.v_vector = v3(f.v);
+    img.fade = u.fade.min(100);
     img.common = u.common.clone();
     img.common.handle = Handle::NULL;
     img.common.reactors.clear();

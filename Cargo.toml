@@ -1,6 +1,6 @@
 [package]
 name = "opencad-pdf-plugin"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "PDF Tools add-on for Open CAD Studio — insert PDF pages as images, scale them, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF."
 license = "GPL-3.0-only"

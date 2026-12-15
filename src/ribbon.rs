@@ -69,6 +69,7 @@ impl CadModule for RasterModule {
                     title: tr!("Inserisci", "Insert"),
                     tools: vec![
                         cmd("PT_ATTACH", tr!("Inserisci PDF", "Insert PDF"), include_bytes!("../icons/pdf.svg")),
+                        cmd("PT_HIRES", tr!("Alta risoluzione", "High resolution"), include_bytes!("../icons/hires.svg")),
                         cmd("PT_CONVERT", tr!("Converti PDF esistenti", "Convert existing PDFs"), include_bytes!("../icons/convert.svg")),
                         file_tool(
                             "PT_CONVERTFIND",
@@ -101,8 +102,9 @@ impl CadModule for RasterModule {
                     ],
                 },
                 RibbonGroup {
-                    title: tr!("Trasparenza e ordine", "Transparency and order"),
+                    title: tr!("Qualità e ordine", "Quality and order"),
                     tools: vec![
+                        cmd("PT_APPEARANCE", tr!("Aspetto / qualità", "Appearance / quality"), include_bytes!("../icons/appearance.svg")),
                         cmd("PT_TRANSP", tr!("Colore trasparente", "Transparent colour"), include_bytes!("../icons/transp.svg")),
                         cmd("PT_TRANSPOFF", tr!("Togli trasparenza", "Transparency off"), include_bytes!("../icons/transpoff.svg")),
                         cmd("PT_FRONT", tr!("Porta davanti", "Bring to front"), include_bytes!("../icons/front.svg")),
