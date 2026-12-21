@@ -90,6 +90,22 @@ Copia la libreria compilata **e** `plugin.toml` nella cartella
 (su Windows la DLL va rinominata `opencad.pdftools-windows-x86_64.dll`) e riavvia
 Open CAD Studio: compare la scheda **PDF**.
 
+## Scheda Plan2DXF
+
+La seconda scheda, **Plan2DXF**, trasforma un disegno architettonico (PDF vettoriale,
+scansione o foto) in linee, quote e retini sui loro layer:
+
+- **Importa disegno** (`P2D_IMPORTA`): sceglie il file e, se ha più fogli, il foglio;
+- **Impara** (`P2D_IMPARA`): impara layer e stile delle quote da un disegno che hai
+  corretto; **Dimentica** (`P2D_DIMENTICA`) cancella quanto imparato;
+- **Scala** (`P2D_SCALA 50`, oppure `AUTO` per ricavarla dalle quote).
+
+Il motore è quello di [opencad-plan2dxf](https://github.com/Macchecaspita/opencad-plan2dxf),
+che si usa anche nel browser e da riga di comando. Se hai il plugin Plan2DXF separato,
+avvia una volta il CAD con questa versione, così ne riprende il profilo, poi disinstallalo.
+Il modello che legge le scritte è di [ocrs](https://github.com/robertknight/ocrs-models),
+CC BY-SA 4.0: vedi [models/LICENSE.md](models/LICENSE.md).
+
 ## Compatibilità
 
 Compilato per Open CAD Studio **v2026.52** (Plugin API 81). Il CAD rifiuta i plugin

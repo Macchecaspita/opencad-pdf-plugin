@@ -12,6 +12,26 @@ del rilascio.
 
 ## [Non rilasciato]
 
+> **Plan2DXF ora fa parte di PDF Tools.** Avvia una volta il CAD con questa
+> versione, poi disinstalla il plugin Plan2DXF separato: con tutti e due i
+> comandi `P2D_` sarebbero doppi.
+
+### Aggiunto
+- **Scheda Plan2DXF** accanto alla scheda PDF, con gli stessi comandi del
+  plugin separato (`P2D_IMPORTA`, `P2D_IMPARA`, `P2D_DIMENTICA`,
+  `P2D_SCALA`): importa un disegno architettonico (PDF vettoriale o scansione)
+  con muri, quote e retini sui loro layer. La scheda è in italiano. Il motore
+  resta nel progetto [opencad-plan2dxf](https://github.com/Macchecaspita/opencad-plan2dxf),
+  che funziona anche senza Open CAD Studio.
+- Ogni release allega le licenze delle librerie contenute nel plugin.
+
+### Corretto
+- **Lettura delle scritte nelle scansioni**: il modello è dentro il plugin. Prima
+  il Plugin Manager non lo installava, e i valori delle quote non si leggevano.
+- Quanto imparato con «Impara» non si perde più disinstallando il plugin: sta
+  nella cartella delle impostazioni di Open CAD Studio. Quello del plugin
+  Plan2DXF separato viene ripreso al primo avvio.
+
 ## [0.3.1] - 2026-12-21
 
 > Richiede **Open CAD Studio v2026.52** (Plugin API 81): con le versioni

@@ -1,4 +1,4 @@
-//! Raster Tools — an external Open CAD Studio add-on for raster images
+//! PDF Tools — an external Open CAD Studio add-on for raster images
 //! (GIF, JPG, PNG, BMP, TIFF, WebP) referenced by a drawing.
 //!
 //! * rectangular clip: keep a window, cut a hole, or split a piece off into
@@ -16,7 +16,7 @@
 
 use ocs_plugin_api::host::{BuiltinPlugin, HostApi};
 use ocs_plugin_api::manifest::{ApiVersion, PluginManifest};
-use ocs_plugin_api::ribbon::CadModule;
+use ocs_plugin_api::ribbon::{CadModule, RibbonTab};
 
 #[macro_use]
 pub mod i18n;
@@ -27,6 +27,7 @@ pub mod pdf;
 pub mod imgsize;
 pub mod manual;
 pub mod pixels;
+pub mod plan2dxf;
 pub mod render;
 mod ribbon;
 pub mod tools;
@@ -39,13 +40,13 @@ static MANIFEST: PluginManifest = PluginManifest {
     id: PLUGIN_ID,
     name: "PDF Tools",
     version: env!("CARGO_PKG_VERSION"),
-    description: "Raster images (GIF, JPG, PNG, BMP, TIFF, WebP): insert, clip with a rectangle, polygon \
-                  or polyline, cut holes and split pieces, resize on screen or by size/DPI, change the \
-                  file path and find moved files. English and Italian.",
+    description: "PDF pages as images: insert, scale, clip, one colour transparent, order. \
+                  In its own tab, Plan2DXF turns architectural drawings (vector PDFs or scans) into \
+                  lines, dimensions and hatches on their own layers.",
     api_version: ApiVersion::CURRENT,
     ribbon_order: 61,
     xdata_apps: &[],
-    command_prefixes: &["PT_"],
+    command_prefixes: &["PT_", "P2D_"],
 };
 
 struct PdfToolsPlugin;
@@ -59,9 +60,15 @@ impl BuiltinPlugin for PdfToolsPlugin {
         Box::new(ribbon::RasterModule)
     }
 
+    /// The Plan2DXF tab, beside the PDF one.
+    fn ribbon_tabs(&self) -> Vec<RibbonTab> {
+        plan2dxf::adopt_old_profile();
+        vec![RibbonTab { module: Box::new(plan2dxf::Plan2DxfModule), contextual: None }]
+    }
+
     fn dispatch(&self, host: &mut dyn HostApi, cmd: &str) -> bool {
         diag::install_panic_hook();
-        let handled = commands::handle(host, cmd);
+        let handled = commands::handle(host, cmd) || plan2dxf::handle(host, cmd.trim());
         if handled {
             diag::log(&format!("dispatch {cmd:?}"));
         }

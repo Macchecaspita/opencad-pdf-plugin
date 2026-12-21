@@ -1,0 +1,29 @@
+# cargo-about: the notices of the libraries built into the programs,
+# collected into THIRD_PARTY_LICENSES.txt for every release (release.yml):
+#   cargo about generate --locked --fail -o licenses.txt licenses/about.hbs
+accepted = [
+    "GPL-3.0-only",
+    "MPL-2.0",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+    "BSL-1.0",
+    "LGPL-2.1",
+]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# The crates of this repository (publish = false) are not
+# third-party code.
+private = { ignore = true }

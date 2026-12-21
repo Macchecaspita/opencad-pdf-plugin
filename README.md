@@ -64,6 +64,23 @@ Copy the built library **and** `plugin.toml` to
 `~/.config/OpenCADStudio/plugins/opencad.pdftools/` (Linux), and restart Open CAD
 Studio.
 
+## Plan2DXF tab
+
+The second tab, **Plan2DXF** (in Italian), turns an architectural drawing (vector PDF,
+scan or photo) into lines, dimensions and hatches on their own layers:
+
+- **Importa disegno** (`P2D_IMPORTA`): choose the file and, if it has several, the sheet;
+- **Impara** (`P2D_IMPARA`): learns layers and dimension style from a drawing you
+  corrected; **Dimentica** (`P2D_DIMENTICA`) forgets them;
+- **Scala** (`P2D_SCALA 50`, or `AUTO` to find it from the dimensions).
+
+The engine is [opencad-plan2dxf](https://github.com/Macchecaspita/opencad-plan2dxf),
+which also works in the browser and from the command line. If you have the separate
+Plan2DXF plugin, start the CAD once with this version, so that it takes over what was
+learnt, then uninstall it. The model that reads the words is by
+[ocrs](https://github.com/robertknight/ocrs-models), CC BY-SA 4.0: see
+[models/LICENSE.md](models/LICENSE.md).
+
 ## Compatibility
 
 Built for Open CAD Studio **v2026.52** (Plugin API 81). Based on the code of

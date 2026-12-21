@@ -2,7 +2,7 @@
 id = "opencad.pdftools"
 name = "PDF Tools"
 version = "0.3.1"
-description = "PDF pages as images: insert, scale, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF only, bring to front or send behind. English and Italian."
+description = "PDF pages as images: insert, scale, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF only, bring to front or send behind. In its own tab, Plan2DXF turns architectural drawings (vector PDFs or scans) into lines, dimensions and hatches on their own layers."
 author = "Macchecaspita"
 license = "GPL-3.0-only"
 repository = "Macchecaspita/opencad-pdf-plugin"
@@ -12,5 +12,5 @@ repository = "Macchecaspita/opencad-pdf-plugin"
 # Open CAD Studio v2026.52 uses API 81.
 api_version = 81
 ribbon_order = 61
-command_prefixes = ["PT_"]
+command_prefixes = ["PT_", "P2D_"]
 xdata_apps = []

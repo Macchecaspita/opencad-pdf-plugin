@@ -2,7 +2,8 @@
 name = "opencad-pdf-plugin"
 version = "0.3.1"
 edition = "2021"
-description = "PDF Tools add-on for Open CAD Studio — insert PDF pages as images, scale them, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF."
+publish = false
+description = "PDF Tools add-on for Open CAD Studio — insert PDF pages as images, scale them, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF; Plan2DXF turns architectural drawings into lines and dimensions."
 license = "GPL-3.0-only"
 repository = "https://github.com/Macchecaspita/opencad-pdf-plugin"
 
@@ -29,6 +30,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Renders a PDF page (vector drawings, text and scans) to pixels. The same
 # pure-Rust renderer Open CAD Studio uses.
 hayro = "0.9.0"
+# The Plan2DXF tab: the engine lives in its own repository, where it also
+# works without Open CAD Studio (command line, web page). Pinned to v0.12.4.
+plan2dxf-core = { git = "https://github.com/Macchecaspita/opencad-plan2dxf", rev = "fc8707cb41ebea03bfb4ebc1add6f1ca83500c4d" }
 
 [profile.release]
 lto = "thin"
