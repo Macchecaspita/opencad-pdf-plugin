@@ -1,6 +1,6 @@
 [package]
 name = "opencad-pdf-plugin"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 publish = false
 description = "PDF Tools add-on for Open CAD Studio — insert PDF pages as images, scale them, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF; Plan2DXF turns architectural drawings into lines and dimensions."

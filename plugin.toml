@@ -1,7 +1,7 @@
 [plugin]
 id = "opencad.pdftools"
 name = "PDF Tools"
-version = "0.3.1"
+version = "0.4.0"
 description = "PDF pages as images: insert, scale, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF only, bring to front or send behind. In its own tab, Plan2DXF turns architectural drawings (vector PDFs or scans) into lines, dimensions and hatches on their own layers."
 author = "Macchecaspita"
 license = "GPL-3.0-only"

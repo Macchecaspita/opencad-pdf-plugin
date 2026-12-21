@@ -12,6 +12,8 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.4.0] - 2026-12-21
+
 > **Plan2DXF ora fa parte di PDF Tools.** Avvia una volta il CAD con questa
 > versione, poi disinstalla il plugin Plan2DXF separato: con tutti e due i
 > comandi `P2D_` sarebbero doppi.
