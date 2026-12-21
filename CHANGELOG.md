@@ -12,6 +12,20 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.3.1] - 2026-12-21
+
+> Richiede **Open CAD Studio v2026.52** (Plugin API 81): con le versioni
+> precedenti questa versione non si carica.
+
+### Modificato
+- Compilato per **Open CAD Studio v2026.52** (Plugin API 81). Nessun cambiamento
+  nelle funzioni del plugin.
+
+### Corretto
+- Il plugin.toml pubblicato con la release riporta anche rustc_version,
+  acadrust_source e wire_schema della compilazione, come chiede il Plugin
+  Manager di Open CAD Studio.
+
 ## [0.3.0] - 2026-12-15
 
 ### Aggiunto

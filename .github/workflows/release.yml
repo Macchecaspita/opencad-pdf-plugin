@@ -39,10 +39,15 @@ jobs:
         run: |
           mkdir -p dist
           cp "target/release/${{ matrix.lib }}" "dist/${{ matrix.asset }}"
+          # What the library was built with (rustc, acadrust, wire schema):
+          # the host loads it only when these match its own build.
+          if [ "${{ matrix.os }}" = windows-latest ]; then
+            cp "$(ls -t target/release/build/ocs_plugin_api-*/out/version_info.json | head -1)" dist/version_info.json
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          path: dist/*
 
   release:
     needs: build
@@ -84,7 +89,27 @@ jobs:
         run: |
           mkdir dist
           cp artifacts/*/* dist/
-          cp plugin.toml dist/
+          if [ ! -f dist/version_info.json ]; then
+            echo "::error::version_info.json of the Windows build is missing"
+            exit 1
+          fi
+          # plugin.toml with the rustc_version, acadrust_source and wire_schema
+          # of the build, as the Plugin Manager asks.
+          node -e '
+            const fs = require("fs");
+            const v = JSON.parse(fs.readFileSync("dist/version_info.json", "utf8"));
+            let t = fs.readFileSync("plugin.toml", "utf8").replace(/\r/g, "");
+            const api = Number((t.match(/^api_version\s*=\s*(\d+)/m) || [])[1]);
+            if (api !== v.api_version) { console.error(`::error::plugin.toml api_version ${api} != built ${v.api_version}`); process.exit(1); }
+            for (const k of ["rustc_version", "acadrust_source", "wire_schema"]) {
+              if (!v[k]) { console.error(`::error::${k} missing from version_info.json`); process.exit(1); }
+              t = t.replace(new RegExp(`^${k}\\s*=.*\\n`, "m"), "");
+              t = t.replace(/\n*$/, "\n") + `${k} = ${JSON.stringify(v[k])}\n`;
+            }
+            fs.writeFileSync("dist/plugin.toml", t);
+          '
+          rm dist/version_info.json
+          cat dist/plugin.toml
           # Versions 0.x are marked "in fase di test" in the title.
           title="PDF Tools ${GITHUB_REF_NAME}"
           case "$GITHUB_REF_NAME" in v0.*) title="$title (versione di test)";; esac
