@@ -12,6 +12,8 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.5.0] - 2026-12-21
+
 ### Aggiunto
 - **Scheda Raster** per foto, scansioni e mappe (JPG, PNG, TIFF, BMP, GIF,
   WebP), con gli stessi strumenti dei PDF: scala, allineamento, rotazione,
@@ -20,6 +22,11 @@ del rilascio.
   le scelte che riguardano i PDF; le mette sul layer RASTER.
 - Pulsanti **Cambia percorso** (`PT_PATH`) e **Cerca in cartella** (`PT_FIND`),
   per ricollegare le immagini il cui file è stato spostato.
+
+### Corretto
+- In spagnolo, francese, tedesco e portoghese molti testi apparivano in inglese
+  (riepilogo `PT_HELP`, alta risoluzione, aspetto, guida e manuali): ora sono
+  tradotti.
 
 ## [0.4.0] - 2026-12-21
 
