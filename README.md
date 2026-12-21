@@ -64,9 +64,24 @@ Copy the built library **and** `plugin.toml` to
 `~/.config/OpenCADStudio/plugins/opencad.pdftools/` (Linux), and restart Open CAD
 Studio.
 
+## Raster tab
+
+The **Raster** tab works on photos, scans and maps (JPG, PNG, TIFF, BMP, GIF, WebP):
+
+- **Insert image** (`PT_IMAGE`): on screen, by width, at real size (DPI and scale 1:N) or
+  1 pixel = 1 unit, on layer RASTER;
+- scale, two-point alignment, rotation, clip, hole, split, transparency, appearance and
+  order: the same tools (and `PT_` commands) as for PDFs;
+- **Change path** (`PT_PATH`) and **Find in folder** (`PT_FIND`): relink images whose file
+  was moved or renamed.
+
+For world files, GeoTIFF and base maps see
+[Raster Tools](https://github.com/BeeBeeSix/OCS_Plugin_RasterTools) by BeeBeeSix: its commands
+have another prefix (`RT_`), so the two plugins can be installed together.
+
 ## Plan2DXF tab
 
-The second tab, **Plan2DXF** (in Italian), turns an architectural drawing (vector PDF,
+The **Plan2DXF** tab (in Italian) turns an architectural drawing (vector PDF,
 scan or photo) into lines, dimensions and hatches on their own layers:
 
 - **Importa disegno** (`P2D_IMPORTA`): choose the file and, if it has several, the sheet;

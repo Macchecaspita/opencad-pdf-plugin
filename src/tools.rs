@@ -1231,6 +1231,8 @@ impl InteractiveCommand for FindDialog {
 
 // ── PT_ATTACH: insert a PDF page (or a raster image) ───────────────────────
 
+/// How a new PDF or image gets its size; `IMAGE_MODES` has the same keys in
+/// the same order, worded for a raster image.
 const ATTACH_MODES: Options = &[
     ("DPI", || tr!("Dimensioni reali: scala del disegno nel PDF 1:N", "Real size: scale of the drawing in the PDF 1:N")),
     ("SCREEN", || tr!("Indica sullo schermo (punto e angolo opposto)", "Specify on screen (point and opposite corner)")),
@@ -1238,17 +1240,25 @@ const ATTACH_MODES: Options = &[
     ("PIXEL", || tr!("1 pixel = 1 unità di disegno", "1 pixel = 1 drawing unit")),
 ];
 
+const IMAGE_MODES: Options = &[
+    ("DPI", || tr!("Dimensioni reali: DPI e scala 1:N", "Real size: DPI and scale 1:N")),
+    ("SCREEN", || tr!("Indica sullo schermo (punto e angolo opposto)", "Specify on screen (point and opposite corner)")),
+    ("WIDTH", || tr!("Larghezza nel disegno", "Width in the drawing")),
+    ("PIXEL", || tr!("1 pixel = 1 unità di disegno", "1 pixel = 1 drawing unit")),
+];
+
 pub struct AttachDialog {
+    /// Command shown in the prompt.
+    label: &'static str,
     def: DialogDef,
     done: bool,
     /// The layer list shown: (name, needs creating).
     layers: Vec<(String, bool)>,
 }
 
-/// Layer choices for a new PDF: PDF first (marked new when the drawing
-/// has none), then the drawing's other layers. The default is PDF.
-pub fn attach_layer_options(existing: &[String]) -> Vec<(String, bool)> {
-    let raster = commands::RASTER_LAYER;
+/// Layer choices for a new PDF or image: the layer `raster` first (marked new
+/// when the drawing has none), then the drawing's other layers.
+pub fn attach_layer_options(existing: &[String], raster: &str) -> Vec<(String, bool)> {
     let found = existing.iter().find(|n| n.eq_ignore_ascii_case(raster));
     let mut out = vec![match found {
         Some(n) => (n.clone(), false),
@@ -1273,24 +1283,80 @@ const PDF_STYLES: Options = &[
     ("WHITE", || tr!("Foglio bianco — colori originali", "White paper — original colours")),
 ];
 
+/// The layer list as shown in the dialog.
+fn layer_labels(layers: &[(String, bool)], current: Option<&str>) -> Vec<String> {
+    layers
+        .iter()
+        .map(|(n, new)| {
+            let mut l = n.clone();
+            if *new {
+                l.push_str(tr!(" (nuovo, bianco)", " (new, white)"));
+            }
+            if current.is_some_and(|c| c.eq_ignore_ascii_case(n)) {
+                l.push_str(tr!(" — corrente", " — current"));
+            }
+            l
+        })
+        .collect()
+}
+
 impl AttachDialog {
+    /// Insert a raster image (`PT_IMAGE`): no PDF page, quality or
+    /// appearance to choose. The controls kept have the ids of [`Self::new`],
+    /// so both answers are read the same way.
+    pub fn image(default_path: String, unit_index: usize, layers: Vec<String>, current: Option<String>) -> Self {
+        let layers = attach_layer_options(&layers, commands::IMAGE_LAYER);
+        let layer_labels = layer_labels(&layers, current.as_deref());
+        let def = DialogDef::new(tr!("Inserisci immagine", "Insert image"))
+            .with_control(DialogControl::FilePicker {
+                id: "file".into(),
+                label: tr!("File immagine", "Image file").into(),
+                default_path,
+                filter_name: tr!("Immagini raster", "Raster images").into(),
+                extensions: EXTENSIONS.iter().map(|e| e.to_string()).collect(),
+                save: false,
+            })
+            .with_control(choice("mode", tr!("Dimensione", "Size"), &labels(IMAGE_MODES), 1))
+            .with_control(number("width", tr!("Larghezza (unità di disegno)", "Width (drawing units)"), 100.0))
+            .with_control(number("dpi", tr!("DPI (per Dimensioni reali)", "DPI (for Real size)"), 300.0))
+            .with_control(DialogControl::Number {
+                id: "mapscale".into(),
+                label: tr!("Scala 1: (per Dimensioni reali; 1 = foglio di carta)", "Scale 1: (for Real size; 1 = paper sheet)").into(),
+                default: 1.0,
+                min: Some(1.0),
+                max: None,
+                step: Some(50.0),
+            })
+            .with_control(choice(
+                "unit",
+                tr!("Unità del disegno (per Dimensioni reali)", "Drawing units (for Real size)"),
+                &labels(UNITS),
+                unit_index.min(UNITS.len() - 1),
+            ))
+            .with_control(DialogControl::Choice {
+                id: "layer".into(),
+                label: tr!("Layer", "Layer").into(),
+                options: layer_labels,
+                default_index: 0,
+            })
+            .with_control(info(
+                tr!(
+                    "L'immagine va dietro al disegno e resta collegata al suo file: se lo sposti, usa Cambia percorso o Cerca in cartella.",
+                    "The image goes behind the drawing and stays linked to its file: if you move the file, use Change path or Find in folder."
+                )
+                .into(),
+            ))
+            .submit_label(tr!("Inserisci", "Insert"))
+            .cancel_label(tr!("Annulla", "Cancel"))
+            .width(540.0);
+        AttachDialog { label: "PT_IMAGE", def, done: false, layers }
+    }
+
     /// `unit_index` preselects the drawing unit (index into `UNITS`);
     /// `layers` are the drawing's layers, `current` the current one.
     pub fn new(default_path: String, unit_index: usize, layers: Vec<String>, current: Option<String>) -> Self {
-        let layers = attach_layer_options(&layers);
-        let layer_labels: Vec<String> = layers
-            .iter()
-            .map(|(n, new)| {
-                let mut l = n.clone();
-                if *new {
-                    l.push_str(tr!(" (nuovo, bianco)", " (new, white)"));
-                }
-                if current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(n)) {
-                    l.push_str(tr!(" — corrente", " — current"));
-                }
-                l
-            })
-            .collect();
+        let layers = attach_layer_options(&layers, commands::RASTER_LAYER);
+        let layer_labels = layer_labels(&layers, current.as_deref());
         let def = DialogDef::new(tr!("Inserisci PDF", "Insert PDF"))
             .with_control(DialogControl::FilePicker {
                 id: "file".into(),
@@ -1367,12 +1433,15 @@ impl AttachDialog {
             .submit_label(tr!("Inserisci", "Insert"))
             .cancel_label(tr!("Annulla", "Cancel"))
             .width(580.0);
-        AttachDialog { def, done: false, layers }
+        AttachDialog { label: "PT_ATTACH", def, done: false, layers }
     }
 }
 
 impl InteractiveCommand for AttachDialog {
     fn prompt(&self) -> String {
+        if self.label == "PT_IMAGE" {
+            return tr!("PT_IMAGE: scegli l'immagine e la dimensione nella finestra", "PT_IMAGE: choose the image and size in the dialog").into();
+        }
         tr!("PT_ATTACH: scegli il PDF e la dimensione nella finestra", "PT_ATTACH: choose the PDF and size in the dialog").into()
     }
     fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
@@ -2438,6 +2507,13 @@ pub fn guide_sections() -> Vec<(&'static str, &'static str)> {
             ),
         ),
         (
+            tr!("Scheda Raster", "Raster tab"),
+            tr!(
+                "Per foto, scansioni e mappe in JPG, PNG, TIFF, BMP, GIF o WebP: Inserisci immagine le mette sul layer RASTER; ritaglio, trasparenza, scala, allineamento e aspetto sono gli stessi strumenti dei PDF. Cambia percorso collega un'immagine a un altro file; Cerca in cartella ritrova le immagini il cui file è stato spostato.",
+                "For photos, scans and maps in JPG, PNG, TIFF, BMP, GIF or WebP: Insert image puts them on layer RASTER; clip, transparency, scale, alignment and appearance are the same tools as for PDFs. Change path links an image to another file; Find in folder finds images whose file was moved."
+            ),
+        ),
+        (
             tr!("Elenco / Pulisci copie", "List / Clean up copies"),
             tr!(
                 "Elenco: PDF e immagini con percorso, pixel, dimensioni e stato del file. Pulisci copie: sposta in una sottocartella le copie trasparenti non più usate.",
@@ -2492,5 +2568,37 @@ impl InteractiveCommand for GuideDialog {
     fn on_dialog_response(&mut self, _response: DialogResponse) -> CommandStep {
         self.done = true;
         CommandStep::Cancel
+    }
+}
+
+#[cfg(test)]
+mod attach_tests {
+    use super::*;
+
+    #[test]
+    fn image_sizes_match_the_pdf_ones() {
+        // the answer is read with ATTACH_MODES whichever dialog was shown
+        let keys = |o: Options| o.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        assert_eq!(keys(ATTACH_MODES), keys(IMAGE_MODES));
+    }
+
+    #[test]
+    fn layer_choices() {
+        let have = ["0".to_string(), "raster".to_string()];
+        assert_eq!(attach_layer_options(&have, commands::IMAGE_LAYER), [("raster".to_string(), false), ("0".to_string(), false)]);
+        assert_eq!(attach_layer_options(&have[..1], commands::IMAGE_LAYER)[0], ("RASTER".to_string(), true));
+    }
+
+    #[test]
+    fn image_dialog_answer_places_the_image() {
+        let mut d = AttachDialog::image(String::new(), 0, Vec::new(), None);
+        let m = HashMap::from([("file".to_string(), DialogValue::FilePath("a.png".into())), ("mode".to_string(), DialogValue::Number(1.0))]);
+        match d.on_dialog_response(DialogResponse::Submitted(m)) {
+            CommandStep::Dispatch(c) => {
+                assert_eq!(c, "PT_ATTACHPLACE");
+                assert!(take_deferred(&c).is_some_and(|a| a.starts_with("SCREEN ")));
+            }
+            _ => panic!("no command"),
+        }
     }
 }

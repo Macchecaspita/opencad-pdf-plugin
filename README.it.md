@@ -90,9 +90,24 @@ Copia la libreria compilata **e** `plugin.toml` nella cartella
 (su Windows la DLL va rinominata `opencad.pdftools-windows-x86_64.dll`) e riavvia
 Open CAD Studio: compare la scheda **PDF**.
 
+## Scheda Raster
+
+La scheda **Raster** lavora su foto, scansioni e mappe (JPG, PNG, TIFF, BMP, GIF, WebP):
+
+- **Inserisci immagine** (`PT_IMAGE`): a schermo, per larghezza, in dimensioni reali
+  (DPI e scala 1:N) o 1 pixel = 1 unità, sul layer RASTER;
+- scala, allineamento a due punti, rotazione, ritaglio, foro, separazione, trasparenza,
+  aspetto e ordine: gli stessi strumenti (e comandi `PT_`) dei PDF;
+- **Cambia percorso** (`PT_PATH`) e **Cerca in cartella** (`PT_FIND`): ricollegano le
+  immagini il cui file è stato spostato o rinominato.
+
+Per file world, GeoTIFF e mappe di base c'è il plugin
+[Raster Tools](https://github.com/BeeBeeSix/OCS_Plugin_RasterTools) di BeeBeeSix: i comandi
+hanno prefissi diversi (`RT_`), quindi i due plugin possono stare insieme.
+
 ## Scheda Plan2DXF
 
-La seconda scheda, **Plan2DXF**, trasforma un disegno architettonico (PDF vettoriale,
+La scheda **Plan2DXF** trasforma un disegno architettonico (PDF vettoriale,
 scansione o foto) in linee, quote e retini sui loro layer:
 
 - **Importa disegno** (`P2D_IMPORTA`): sceglie il file e, se ha più fogli, il foglio;

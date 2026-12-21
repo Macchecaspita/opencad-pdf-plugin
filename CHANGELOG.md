@@ -12,6 +12,15 @@ del rilascio.
 
 ## [Non rilasciato]
 
+### Aggiunto
+- **Scheda Raster** per foto, scansioni e mappe (JPG, PNG, TIFF, BMP, GIF,
+  WebP), con gli stessi strumenti dei PDF: scala, allineamento, rotazione,
+  ritaglio, foro, separazione, trasparenza, aspetto, davanti e dietro.
+- **Inserisci immagine** (`PT_IMAGE`): una finestra solo per le immagini, senza
+  le scelte che riguardano i PDF; le mette sul layer RASTER.
+- Pulsanti **Cambia percorso** (`PT_PATH`) e **Cerca in cartella** (`PT_FIND`),
+  per ricollegare le immagini il cui file è stato spostato.
+
 ## [0.4.0] - 2026-12-21
 
 > **Plan2DXF ora fa parte di PDF Tools.** Avvia una volta il CAD con questa

@@ -41,7 +41,7 @@ static MANIFEST: PluginManifest = PluginManifest {
     name: "PDF Tools",
     version: env!("CARGO_PKG_VERSION"),
     description: "PDF pages as images: insert, scale, clip, one colour transparent, order. \
-                  In its own tab, Plan2DXF turns architectural drawings (vector PDFs or scans) into \
+                  The Raster tab does the same with photos, scans and maps. In its own tab, Plan2DXF turns architectural drawings (vector PDFs or scans) into \
                   lines, dimensions and hatches on their own layers.",
     api_version: ApiVersion::CURRENT,
     ribbon_order: 61,
@@ -60,10 +60,13 @@ impl BuiltinPlugin for PdfToolsPlugin {
         Box::new(ribbon::RasterModule)
     }
 
-    /// The Plan2DXF tab, beside the PDF one.
+    /// The Raster and Plan2DXF tabs, beside the PDF one.
     fn ribbon_tabs(&self) -> Vec<RibbonTab> {
         plan2dxf::adopt_old_profile();
-        vec![RibbonTab { module: Box::new(plan2dxf::Plan2DxfModule), contextual: None }]
+        vec![
+            RibbonTab { module: Box::new(ribbon::ImageModule), contextual: None },
+            RibbonTab { module: Box::new(plan2dxf::Plan2DxfModule), contextual: None },
+        ]
     }
 
     fn dispatch(&self, host: &mut dyn HostApi, cmd: &str) -> bool {

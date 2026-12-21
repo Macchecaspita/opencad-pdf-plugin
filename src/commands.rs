@@ -65,6 +65,8 @@ fn take_pending_transp() -> bool {
 
 /// Layer suggested for raster images.
 pub const RASTER_LAYER: &str = "PDF";
+/// The layer proposed for a raster image (`PT_IMAGE`).
+pub const IMAGE_LAYER: &str = "RASTER";
 
 /// The drawing's layer names, in table order.
 fn layer_names(host: &dyn HostApi) -> Vec<String> {
@@ -398,19 +400,19 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
         "PT_LANG" => lang(host, rest),
         "PT_MANUAL" => open_manual(host),
 
-        "PT_ATTACH" => {
+        "PT_ATTACH" | "PT_IMAGE" => {
             let unit = drawing_unit_index(host);
             let layers = layer_names(host);
             let current = match host.system_variable("CLAYER") {
                 Some(HostSettingValue::Text(l)) if !l.trim().is_empty() => Some(l),
                 _ => None,
             };
-            host.start_interactive(Box::new(tools::AttachDialog::new(
-                rest.trim_matches('"').to_string(),
-                unit,
-                layers,
-                current,
-            )));
+            let path = rest.trim_matches('"').to_string();
+            host.start_interactive(Box::new(if verb == "PT_IMAGE" {
+                tools::AttachDialog::image(path, unit, layers, current)
+            } else {
+                tools::AttachDialog::new(path, unit, layers, current)
+            }));
         }
         "PT_ATTACHPLACE" => {
             if !args.is_empty() {
@@ -718,6 +720,7 @@ pub fn help_text() -> &'static str {
          PT_GUIDE: guida rapida in una finestra.\n\
          PT_MANUAL: manuale d'uso in PDF, nella lingua del programma.\n\
          PT_ATTACH: inserisce una pagina di un PDF (scelta pagina, risoluzione, sfondo trasparente/scuro e rinforzo linee) in dimensioni reali 1:N, a schermo, per larghezza o 1 pixel = 1 unità.\n\
+         PT_IMAGE: inserisce un'immagine raster (JPG, PNG, TIFF, BMP, GIF, WebP), dalla scheda Raster.\n\
          PT_HIRES: rigenera un PDF già inserito ad alta risoluzione (anche solo la zona ritagliata) mantenendo posizione, scala e ritaglio.\n\
          PT_CONVERT [dpi] [cartella]: converte i PDF Underlay già nel disegno (es. da AutoCAD) in PDF del plugin, stessa posizione, scala, rotazione e ritaglio; cerca il PDF anche nella cartella del disegno.\n\
          PT_SIZE: scala con un fattore che calcoli tu, oppure larghezza, altezza o DPI.\n\
@@ -743,6 +746,7 @@ pub fn help_text() -> &'static str {
          PT_GUIDE: quick guide in a dialog.\n\
          PT_MANUAL: user manual as a PDF, in the program's language.\n\
          PT_ATTACH: insert a PDF page (choose page, resolution, transparent/dark background and thin-line boost) at real size 1:N, on screen, by width or 1 pixel = 1 unit.\n\
+         PT_IMAGE: insert a raster image (JPG, PNG, TIFF, BMP, GIF, WebP), from the Raster tab.\n\
          PT_HIRES: re-render an already placed PDF at high resolution (even just the clipped zone) keeping position, scale and clip.\n\
          PT_CONVERT [dpi] [folder]: convert the PDF underlays already in the drawing (e.g. from AutoCAD) into plugin PDFs, same place, scale, rotation and clip; also looks for the PDF in the drawing's folder.\n\
          PT_SIZE: scale by a factor you work out, or to a width, height or DPI.\n\
