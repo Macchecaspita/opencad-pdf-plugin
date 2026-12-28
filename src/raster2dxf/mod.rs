@@ -1,0 +1,781 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Native Rust port of the `raster2dxf` metric digitization pipeline.
+//!
+//! Converts scanned or vector PDFs and raster images (PNG, JPEG, BMP, TIFF,
+//! WebP, GIF) into metrically calibrated, geometrically rectified CAD entities
+//! in real metres (`1 CAD unit = 1 m`), with semantic architectural layers
+//! (`MURI`, `SCALE`, `FINESTRE`, `PORTE`, `QUOTE`, `TESTI`) and `HAWKE` /
+//! `METRICO_M` dimension styling.
+
+pub mod cad_emit;
+pub mod classifier;
+pub mod ocr_text;
+pub mod preprocess;
+pub mod refiner;
+pub mod solver;
+pub mod vectorizer;
+
+use std::collections::BTreeMap;
+
+/// Vectorization strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorMode {
+    Auto,
+    Skeleton,
+    Contours,
+    PdfVector,
+}
+
+/// Source drawing unit selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitMode {
+    Auto,
+    Meters,
+    Centimeters,
+    Millimeters,
+}
+
+/// Resolved source drawing unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedUnit {
+    Meters,
+    Centimeters,
+    Millimeters,
+}
+
+impl ResolvedUnit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ResolvedUnit::Meters => "m",
+            ResolvedUnit::Centimeters => "cm",
+            ResolvedUnit::Millimeters => "mm",
+        }
+    }
+}
+
+/// CAD dimension style preset matching `raster2dxf`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DimStyleKind {
+    Hawke,
+    MetricoM,
+}
+
+/// Raw vectorized segment in image pixel coordinates (y-down).
+#[derive(Debug, Clone)]
+pub struct VectorSegment {
+    pub id: String,
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+    pub length_px: f64,
+    pub angle_deg: f64,
+    pub layer: String,
+    pub source: String,
+    pub enabled: bool,
+}
+
+/// Raw vectorized circle in image pixel coordinates (y-down).
+#[derive(Debug, Clone)]
+pub struct VectorCircle {
+    pub id: String,
+    pub cx: f64,
+    pub cy: f64,
+    pub r: f64,
+    pub layer: String,
+    pub source: String,
+    pub enabled: bool,
+}
+
+/// Text detected via PDF extraction or embedded OCR.
+#[derive(Debug, Clone)]
+pub struct DetectedText {
+    pub id: String,
+    pub raw_text: String,
+    pub bbox: [[f64; 2]; 4],
+    pub cx: f64,
+    pub cy: f64,
+    pub width_px: f64,
+    pub height_px: f64,
+    pub angle_deg: f64,
+    pub confidence: f64,
+    pub source: String,
+    pub is_dimension: bool,
+    pub enabled: bool,
+}
+
+/// Numeric dimension constraint extracted from a text label or dimension chain.
+#[derive(Debug, Clone)]
+pub struct DimensionConstraint {
+    pub id: String,
+    pub text_id: Option<String>,
+    pub raw_text: String,
+    pub raw_value: f64,
+    pub unit: ResolvedUnit,
+    pub unit_explicit: bool,
+    pub value_meters: f64,
+    pub cx: f64,
+    pub cy: f64,
+    pub bbox: [[f64; 2]; 4],
+    pub orientation_deg: f64,
+    pub segment_id: Option<String>,
+    pub p1: Option<[f64; 2]>,
+    pub p2: Option<[f64; 2]>,
+    pub is_chain_dim: bool,
+    pub wall1_id: Option<String>,
+    pub wall2_id: Option<String>,
+    pub chain_pos_px: Option<f64>,
+    pub enabled: bool,
+    pub confidence: f64,
+    pub inferred_scale_m_per_px: Option<f64>,
+    pub is_outlier: bool,
+    pub is_diameter: bool,
+    pub is_radius: bool,
+}
+
+/// Per-dimension accuracy report after solving.
+#[derive(Debug, Clone)]
+pub struct DimensionReport {
+    pub id: String,
+    pub raw_text: String,
+    pub raw_value: f64,
+    pub unit: ResolvedUnit,
+    pub target_meters: f64,
+    pub actual_meters: Option<f64>,
+    pub error_mm: Option<f64>,
+    pub segment_id: Option<String>,
+    pub enabled: bool,
+    pub status: String,
+}
+
+/// Rectified CAD segment in real metres (y-up).
+#[derive(Debug, Clone)]
+pub struct SolvedSegment {
+    pub id: String,
+    pub x1_m: f64,
+    pub y1_m: f64,
+    pub x2_m: f64,
+    pub y2_m: f64,
+    pub x1_px: f64,
+    pub y1_px: f64,
+    pub x2_px: f64,
+    pub y2_px: f64,
+    pub length_m: f64,
+    pub target_length_m: Option<f64>,
+    pub error_mm: Option<f64>,
+    pub constrained: bool,
+    pub layer: String,
+}
+
+/// Rectified CAD circle in real metres (y-up).
+#[derive(Debug, Clone)]
+pub struct SolvedCircle {
+    pub id: String,
+    pub cx_m: f64,
+    pub cy_m: f64,
+    pub r_m: f64,
+    pub layer: String,
+}
+
+/// Rectified CAD linear dimension in real metres (y-up).
+#[derive(Debug, Clone)]
+pub struct SolvedDimension {
+    pub id: String,
+    pub x1_m: f64,
+    pub y1_m: f64,
+    pub x2_m: f64,
+    pub y2_m: f64,
+    pub length_m: f64,
+    pub on_chain_line: bool,
+    pub base_x_m: Option<f64>,
+    pub base_y_m: Option<f64>,
+    pub dim_angle_deg: Option<f64>,
+}
+
+/// Summary of the ink-guided local AI refiner actions.
+#[derive(Debug, Clone, Default)]
+pub struct AiRefinementReport {
+    pub overshoots_trimmed: usize,
+    pub corners_closed: usize,
+    pub wall_caps_fixed: usize,
+    pub texts_corrected: usize,
+    pub dimensions_recovered: usize,
+    pub notes: Vec<String>,
+}
+
+impl AiRefinementReport {
+    pub fn to_summary_lines(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        if self.overshoots_trimmed > 0 {
+            parts.push(format!("{} sporgenze rimosse", self.overshoots_trimmed));
+        }
+        if self.corners_closed > 0 {
+            parts.push(format!("{} angoli chiusi", self.corners_closed));
+        }
+        if self.wall_caps_fixed > 0 {
+            parts.push(format!("{} chiusure muro corrette/ricostruite", self.wall_caps_fixed));
+        }
+        if self.texts_corrected > 0 {
+            parts.push(format!("{} testi corretti", self.texts_corrected));
+        }
+        if self.dimensions_recovered > 0 {
+            parts.push(format!("{} quote recuperate", self.dimensions_recovered));
+        }
+        parts
+    }
+}
+
+/// Solver configuration.
+#[derive(Debug, Clone)]
+pub struct SolveConfig {
+    pub unit_mode: UnitMode,
+    pub rectify_geometry: bool,
+    pub ortho_snap_deg: f64,
+    pub endpoint_snap_px: f64,
+    pub manual_scale_m_per_px: Option<f64>,
+    pub include_dimensions: bool,
+    pub include_texts: bool,
+    pub dimstyle: DimStyleKind,
+}
+
+impl Default for SolveConfig {
+    fn default() -> Self {
+        Self {
+            unit_mode: UnitMode::Auto,
+            rectify_geometry: true,
+            ortho_snap_deg: 1.8,
+            endpoint_snap_px: 2.2,
+            manual_scale_m_per_px: None,
+            include_dimensions: true,
+            include_texts: true,
+            dimstyle: DimStyleKind::Hawke,
+        }
+    }
+}
+
+/// Full pipeline options exposed to the Open CAD Studio dialog.
+#[derive(Debug, Clone)]
+pub struct PipelineOptions {
+    pub vector_mode: VectorMode,
+    pub min_line_length_px: f64,
+    pub threshold_sensitivity: f64,
+    pub deskew: bool,
+    pub detect_circles: bool,
+    pub merge_tolerance_px: f64,
+    pub enable_ai_refiner: bool,
+    pub classify_layers: bool,
+    pub separate_drawn_dim_lines: bool,
+    /// Optional architectural scale denominator (e.g. `100.0` for 1:100) used
+    /// as fallback when no readable dimensions are found.
+    pub known_scale_denom: Option<f64>,
+    pub solve: SolveConfig,
+}
+
+impl Default for PipelineOptions {
+    fn default() -> Self {
+        Self {
+            vector_mode: VectorMode::Auto,
+            min_line_length_px: 10.0,
+            threshold_sensitivity: 0.62,
+            deskew: true,
+            detect_circles: true,
+            merge_tolerance_px: 3.0,
+            enable_ai_refiner: true,
+            classify_layers: true,
+            separate_drawn_dim_lines: true,
+            known_scale_denom: None,
+            solve: SolveConfig::default(),
+        }
+    }
+}
+
+/// Solved metric geometry output.
+#[derive(Debug, Clone)]
+pub struct SolveResult {
+    pub scale_m_per_px: f64,
+    pub scale_x_m_per_px: f64,
+    pub scale_y_m_per_px: f64,
+    pub scale_source: String,
+    pub inferred_unit: ResolvedUnit,
+    pub unit_reason: String,
+    pub width_m: f64,
+    pub height_m: f64,
+    pub min_x_m: f64,
+    pub min_y_m: f64,
+    pub solved_segments: Vec<SolvedSegment>,
+    pub solved_circles: Vec<SolvedCircle>,
+    pub solved_dimensions: Vec<SolvedDimension>,
+    pub dimension_reports: Vec<DimensionReport>,
+    pub max_error_mm: f64,
+    pub mean_error_mm: f64,
+    pub constrained_count: usize,
+}
+
+/// Complete result of digitizing one page or raster image.
+#[derive(Debug, Clone)]
+pub struct PipelineOutput {
+    pub file_type: String,
+    pub used_mode: VectorMode,
+    pub width_px: usize,
+    pub height_px: usize,
+    pub deskew_angle_deg: f64,
+    pub texts: Vec<DetectedText>,
+    pub dimensions: Vec<DimensionConstraint>,
+    pub solve_result: SolveResult,
+    pub layer_counts: BTreeMap<String, usize>,
+    pub ai_summary: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Normalize segment angle into `[0, 180)`.
+pub fn normalize_angle_deg(dx: f64, dy: f64) -> f64 {
+    let mut ang = dy.atan2(dx).to_degrees().rem_euclid(180.0);
+    if ang >= 179.999 {
+        ang = 0.0;
+    }
+    (ang * 1000.0).round() / 1000.0
+}
+
+/// Minimal undirected angular difference in `[0, 90]`.
+pub fn angle_diff_deg(a: f64, b: f64) -> f64 {
+    let d = (a - b).abs().rem_euclid(180.0);
+    d.min(180.0 - d)
+}
+
+/// Run the full `raster2dxf` digitization pipeline on a PDF page (0-based
+/// `page_index`) or raster image.
+pub fn process_bytes(
+    bytes: &[u8],
+    filename: &str,
+    page_index: usize,
+    opts: &PipelineOptions,
+    reader: Option<&plan2dxf_core::ocr::Reader>,
+) -> Result<PipelineOutput, String> {
+    let doc = preprocess::load_file_bytes(bytes, filename, page_index, opts.deskew)?;
+
+    let mut warnings = Vec::new();
+    let mut texts = ocr_text::detect_texts(&doc.gray, &doc.pdf_texts, reader);
+
+    let mut ai_summary = Vec::new();
+    if opts.enable_ai_refiner {
+        let (refined_texts, txt_rep) = refiner::refine_texts_italian_ai(&texts);
+        texts = refined_texts;
+        ai_summary.extend(txt_rep.to_summary_lines());
+    }
+
+    let (mut segments, circles, used_mode) = vectorizer::vectorize_document(
+        &doc,
+        &texts,
+        opts.vector_mode,
+        opts.min_line_length_px,
+        opts.threshold_sensitivity,
+        opts.detect_circles,
+        opts.merge_tolerance_px,
+    );
+
+    if opts.enable_ai_refiner && used_mode != VectorMode::PdfVector {
+        let (refined_segs, geom_rep) = refiner::refine_geometry_local_ai(&segments, &doc.gray, 4.5, true);
+        segments = refined_segs;
+        ai_summary.extend(geom_rep.to_summary_lines());
+    }
+
+    if segments.is_empty() && circles.is_empty() {
+        warnings.push("Nessuna linea rilevata: prova ad aumentare la sensibilità soglia o cambiare modalità.".to_string());
+    }
+
+    let (mut dimensions, _, _) = ocr_text::extract_dimension_constraints(&texts, opts.solve.unit_mode);
+    if dimensions.is_empty() {
+        warnings.push("Nessuna quota numerica riconosciuta automaticamente: puoi usare P2D_CALIBRA (2 punti) o indicare una scala.".to_string());
+    }
+
+    let mut layer_counts = BTreeMap::new();
+    if opts.classify_layers && used_mode != VectorMode::PdfVector {
+        let (classified_segs, updated_dims, counts) =
+            classifier::classify_drawing_layers(&segments, &dimensions, &texts, opts.separate_drawn_dim_lines);
+        segments = classified_segs;
+        dimensions = updated_dims;
+        let chain_cnt = dimensions.iter().filter(|d| d.is_chain_dim).count();
+        if let Some(&sc) = counts.get("SCALE") {
+            if sc > 0 {
+                ai_summary.push(format!("Layer SCALE: {sc} linee"));
+            }
+        }
+        if let Some(&qd) = counts.get("QUOTE_DISEGNATE") {
+            if qd > 0 {
+                ai_summary.push(format!("{qd} linee quota separate ({chain_cnt} catene HAWKE)"));
+            }
+        }
+        layer_counts = counts;
+    } else {
+        for s in &mut segments {
+            s.layer = "MURI".to_string();
+        }
+        layer_counts.insert("MURI".to_string(), segments.len());
+    }
+
+    dimensions = solver::link_dimensions_to_segments(&dimensions, &segments, false, None);
+
+    // Derive fallback paper-to-metres scale from user `known_scale_denom` OR
+    // auto-detected sheet scale (`Scala 1:200`, `1:100`, etc.) + DPI / paper size (A4/A3)!
+    // When an explicit sheet scale + paper format is detected on a cadastral planimetry,
+    // ignore 1-2 stray bare header integers (e.g. parcel/protocol numbers) unless there are
+    // genuine decimal / explicit-unit architectural dimensions.
+    let mut solve_cfg = opts.solve.clone();
+    let (detected_scale, detected_paper_mm) = ocr_text::detect_sheet_scale_and_paper(&texts);
+    let has_sheet_scale_and_paper = opts.known_scale_denom.or(detected_scale).is_some()
+        && (doc.dpi.is_some() || detected_paper_mm.is_some());
+    let linked_dims: Vec<&DimensionConstraint> = dimensions
+        .iter()
+        .filter(|d| {
+            d.enabled
+                && !d.is_outlier
+                && d.value_meters > 0.0
+                && (d.segment_id.is_some() || (d.p1.is_some() && d.p2.is_some()))
+        })
+        .collect();
+    let has_strong_linked_dim = if has_sheet_scale_and_paper {
+        linked_dims.len() >= 3
+            || linked_dims
+                .iter()
+                .any(|d| d.unit_explicit || (d.raw_value - d.raw_value.round()).abs() > 1e-4)
+    } else {
+        !linked_dims.is_empty()
+    };
+    if solve_cfg.manual_scale_m_per_px.is_none() && !has_strong_linked_dim {
+        if has_sheet_scale_and_paper {
+            // Clear spurious stray header integers so the solver honors the sheet scale cleanly
+            for d in &mut dimensions {
+                if !d.unit_explicit && (d.raw_value - d.raw_value.round()).abs() < 1e-4 {
+                    d.enabled = false;
+                }
+            }
+        }
+        let eff_denom = opts.known_scale_denom.or(detected_scale);
+        let eff_dpi = doc.dpi.or_else(|| {
+            detected_paper_mm.map(|(pw_mm, ph_mm)| {
+                let long_px = doc.width_px.max(doc.height_px) as f64;
+                let long_mm = pw_mm.max(ph_mm);
+                long_px / (long_mm / 25.4)
+            })
+        });
+        if let (Some(denom), Some(dpi)) = (eff_denom, eff_dpi) {
+            if denom > 0.0 && dpi > 10.0 {
+                solve_cfg.manual_scale_m_per_px = Some((0.0254 / dpi) * denom);
+                ai_summary.push(format!(
+                    "Scala foglio 1:{denom:.0} rilevata ({dpi:.0} DPI → {:.5} m/px)",
+                    (0.0254 / dpi) * denom
+                ));
+            }
+        }
+    }
+
+    let (solve_result, final_dims) =
+        solver::solve_geometry(&segments, &circles, &dimensions, doc.height_px, &solve_cfg, false);
+
+    Ok(PipelineOutput {
+        file_type: doc.file_type,
+        used_mode,
+        width_px: doc.width_px,
+        height_px: doc.height_px,
+        deskew_angle_deg: doc.deskew_angle_deg,
+        texts,
+        dimensions: final_dims,
+        solve_result,
+        layer_counts,
+        ai_summary,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster2dxf::classifier::classify_drawing_layers;
+    use crate::raster2dxf::ocr_text::{infer_drawing_unit, parse_dimension_string};
+    use crate::raster2dxf::preprocess::{binarize_drawing, GrayImage};
+    use crate::raster2dxf::refiner::{auto_fillet_cad_lines, fillet_two_lines_r0, refine_texts_italian_ai};
+    use crate::raster2dxf::solver::{link_dimensions_to_segments, solve_geometry};
+    use crate::raster2dxf::vectorizer::{detect_circles, thin_zhang_suen, trace_skeleton_polylines};
+
+    #[test]
+    fn parses_italian_dimensions_and_rejects_non_dims() {
+        let p = parse_dimension_string("m. 10,70").unwrap();
+        assert!((p.raw_value - 10.7).abs() < 1e-6);
+        assert_eq!(p.explicit_unit, Some(ResolvedUnit::Meters));
+        assert!(p.unit_explicit);
+
+        let p2 = parse_dimension_string("-m..3.50").unwrap();
+        assert!((p2.raw_value - 3.5).abs() < 1e-6);
+        assert_eq!(p2.explicit_unit, Some(ResolvedUnit::Meters));
+
+        let p3 = parse_dimension_string("rn. 4,30").unwrap();
+        assert!((p3.raw_value - 4.3).abs() < 1e-6);
+        assert_eq!(p3.explicit_unit, Some(ResolvedUnit::Meters));
+
+        let p4 = parse_dimension_string("350 cm").unwrap();
+        assert!((p4.raw_value - 350.0).abs() < 1e-6);
+        assert_eq!(p4.explicit_unit, Some(ResolvedUnit::Centimeters));
+
+        let p5 = parse_dimension_string("Ø 250 mm").unwrap();
+        assert!(p5.is_diameter);
+        assert_eq!(p5.explicit_unit, Some(ResolvedUnit::Millimeters));
+
+        // Non-dimensions must be rejected (areas, scales, elevations, ceiling heights, bare 1-digit numbers)
+        assert!(parse_dimension_string("15 mq").is_none());
+        assert!(parse_dimension_string("1:100").is_none());
+        assert!(parse_dimension_string("+3.00").is_none());
+        assert!(parse_dimension_string("100x200").is_none());
+        assert!(parse_dimension_string("SOGGIORNO").is_none());
+        assert!(parse_dimension_string("H.= 2,50 m").is_none());
+        assert!(parse_dimension_string("H = 3.00").is_none());
+        assert!(parse_dimension_string("1").is_none());
+        assert!(parse_dimension_string("7").is_none());
+
+        // Cadastral sheet scale & paper size detection
+        let mk_t = |s: &str, cx: f64, cy: f64| DetectedText {
+            id: "t".into(),
+            raw_text: s.into(),
+            bbox: [[cx - 20.0, cy - 6.0], [cx + 20.0, cy - 6.0], [cx + 20.0, cy + 6.0], [cx - 20.0, cy + 6.0]],
+            cx,
+            cy,
+            width_px: 40.0,
+            height_px: 12.0,
+            angle_deg: 0.0,
+            confidence: 0.9,
+            source: "ocr".into(),
+            is_dimension: false,
+            enabled: true,
+        };
+        let (sc, paper) = ocr_text::detect_sheet_scale_and_paper(&[
+            mk_t("Scheda n. 1", 80.0, 280.0),
+            mk_t("200", 300.0, 282.0),
+            mk_t("Formato stampa richiesto: A4(210x297)", 400.0, 1600.0),
+        ]);
+        assert_eq!(sc, Some(200.0));
+        assert_eq!(paper, Some((210.0, 297.0)));
+    }
+
+    #[test]
+    fn infers_units_automatically() {
+        let cm_items: Vec<_> = ["350", "420", "120", "80"]
+            .into_iter()
+            .filter_map(parse_dimension_string)
+            .collect();
+        assert_eq!(infer_drawing_unit(&cm_items, UnitMode::Auto).0, ResolvedUnit::Centimeters);
+
+        let mm_items: Vec<_> = ["3500", "4200", "1200", "800"]
+            .into_iter()
+            .filter_map(parse_dimension_string)
+            .collect();
+        assert_eq!(infer_drawing_unit(&mm_items, UnitMode::Auto).0, ResolvedUnit::Millimeters);
+
+        let m_items: Vec<_> = ["3.50", "4.20", "1.20"]
+            .into_iter()
+            .filter_map(parse_dimension_string)
+            .collect();
+        assert_eq!(infer_drawing_unit(&m_items, UnitMode::Auto).0, ResolvedUnit::Meters);
+    }
+
+    #[test]
+    fn refines_italian_room_names_and_handwritten_dims() {
+        let mk = |s: &str| DetectedText {
+            id: "t".into(),
+            raw_text: s.into(),
+            bbox: [[0.0, 0.0], [50.0, 0.0], [50.0, 15.0], [0.0, 15.0]],
+            cx: 25.0,
+            cy: 7.5,
+            width_px: 50.0,
+            height_px: 15.0,
+            angle_deg: 0.0,
+            confidence: 0.9,
+            source: "ocr".into(),
+            is_dimension: false,
+            enabled: true,
+        };
+        let (out, rep) = refine_texts_italian_ai(&[mk("m.1,z0"), mk("praRZO"), mk("BA9N0")]);
+        assert_eq!(out[0].raw_text, "m. 1,70");
+        assert!(out[0].is_dimension);
+        assert_eq!(out[1].raw_text, "pranzo");
+        assert_eq!(out[2].raw_text, "BAGNO");
+        assert_eq!(rep.dimensions_recovered, 1);
+        assert_eq!(rep.texts_corrected, 2);
+    }
+
+    #[test]
+    fn fillet_r0_and_auto_fillet_close_corners() {
+        let (a1, a2, b1, b2) = fillet_two_lines_r0([0.0, 0.0], [9.8, 0.0], [10.0, 0.3], [10.0, 5.0]).unwrap();
+        assert!((a2[0] - 10.0).abs() < 1e-6 && a2[1].abs() < 1e-6);
+        assert!((b1[0] - 10.0).abs() < 1e-6 && b1[1].abs() < 1e-6);
+        assert!((a1[0]).abs() < 1e-6 && (b2[1] - 5.0).abs() < 1e-6);
+
+        // Parallel lines must error
+        assert!(fillet_two_lines_r0([0.0, 0.0], [10.0, 0.0], [0.0, 2.0], [10.0, 2.0]).is_err());
+
+        let (fixed, closed) = auto_fillet_cad_lines(
+            &[([0.0, 0.0], [4.92, 0.0]), ([5.0, 0.08], [5.0, 3.0])],
+            0.15,
+        );
+        assert!(closed >= 1);
+        assert!((fixed[0].1[0] - 5.0).abs() < 1e-6);
+        assert!((fixed[1].0[1] - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vectorizes_synthetic_rectangle_and_circle() {
+        let mut img = GrayImage::new(300, 220, 240); // light gray paper
+        // Draw crisp black rectangle (3px thick)
+        for t in 0..3 {
+            for x in 40..=180 {
+                img.set(x, 40 + t, 20);
+                img.set(x, 160 + t, 20);
+            }
+            for y in 40..=162 {
+                img.set(40 + t, y, 20);
+                img.set(180 + t, y, 20);
+            }
+        }
+        // Draw circle centered at (240, 110), r = 30
+        for deg in 0..720 {
+            let rad = (deg as f64 * 0.5).to_radians();
+            for dr in -1i32..=1 {
+                let r = 30.0 + dr as f64;
+                let x = (240.0 + r * rad.cos()).round() as usize;
+                let y = (110.0 + r * rad.sin()).round() as usize;
+                img.set(x, y, 20);
+            }
+        }
+
+        let bin = binarize_drawing(&img, 0.55);
+        let circles = detect_circles(&bin, 12.0);
+        assert_eq!(circles.len(), 1);
+        assert!((circles[0].cx - 240.0).abs() < 2.5);
+        assert!((circles[0].cy - 110.0).abs() < 2.5);
+        assert!((circles[0].r - 30.0).abs() < 2.5);
+
+        let skel = thin_zhang_suen(&bin, 40);
+        let segs = trace_skeleton_polylines(&skel, 1.9);
+        assert!(segs.len() >= 4);
+    }
+
+    #[test]
+    fn classifies_stairs_and_rectifies_quoted_room_to_submillimetre_accuracy() {
+        let mk_seg = |id: &str, x1: f64, y1: f64, x2: f64, y2: f64| VectorSegment {
+            id: id.into(),
+            x1,
+            y1,
+            x2,
+            y2,
+            length_px: (x2 - x1).hypot(y2 - y1),
+            angle_deg: normalize_angle_deg(x2 - x1, y2 - y1),
+            layer: "MURI".into(),
+            source: "skeleton".into(),
+            enabled: true,
+        };
+
+        // 4-wall room slightly off-square (~400 x 300 px -> target 4.00 m x 3.00 m)
+        // plus a 6-tread staircase on the right!
+        let mut segs = vec![
+            mk_seg("s0", 100.0, 100.0, 505.0, 102.0), // top wall (~405 px -> target 4.00 m)
+            mk_seg("s1", 505.0, 102.0, 503.0, 405.0), // right wall (~303 px -> target 3.00 m)
+            mk_seg("s2", 503.0, 405.0, 100.0, 403.0), // bottom wall
+            mk_seg("s3", 100.0, 403.0, 100.0, 100.0), // left wall
+        ];
+        // 6 horizontal stair treads spaced by 18 px
+        for k in 0..6 {
+            let y = 140.0 + k as f64 * 18.0;
+            segs.push(mk_seg(&format!("st_{k}"), 360.0, y, 440.0, y));
+        }
+
+        let dims = vec![
+            DimensionConstraint {
+                id: "d0".into(),
+                text_id: Some("t0".into()),
+                raw_text: "m. 4,00".into(),
+                raw_value: 4.0,
+                unit: ResolvedUnit::Meters,
+                unit_explicit: true,
+                value_meters: 4.0,
+                cx: 300.0,
+                cy: 85.0,
+                bbox: [[270.0, 75.0], [330.0, 75.0], [330.0, 95.0], [270.0, 95.0]],
+                orientation_deg: 0.0,
+                segment_id: None,
+                p1: None,
+                p2: None,
+                is_chain_dim: false,
+                wall1_id: None,
+                wall2_id: None,
+                chain_pos_px: None,
+                enabled: true,
+                confidence: 0.95,
+                inferred_scale_m_per_px: None,
+                is_outlier: false,
+                is_diameter: false,
+                is_radius: false,
+            },
+            DimensionConstraint {
+                id: "d1".into(),
+                text_id: Some("t1".into()),
+                raw_text: "m. 3,00".into(),
+                raw_value: 3.0,
+                unit: ResolvedUnit::Meters,
+                unit_explicit: true,
+                value_meters: 3.0,
+                cx: 525.0,
+                cy: 250.0,
+                bbox: [[515.0, 220.0], [535.0, 220.0], [535.0, 280.0], [515.0, 280.0]],
+                orientation_deg: 90.0,
+                segment_id: None,
+                p1: None,
+                p2: None,
+                is_chain_dim: false,
+                wall1_id: None,
+                wall2_id: None,
+                chain_pos_px: None,
+                enabled: true,
+                confidence: 0.95,
+                inferred_scale_m_per_px: None,
+                is_outlier: false,
+                is_diameter: false,
+                is_radius: false,
+            },
+        ];
+
+        let (classified, dims, counts) = classify_drawing_layers(&segs, &dims, &[], true);
+        assert_eq!(counts.get("SCALE").copied().unwrap_or(0), 6);
+
+        let linked = link_dimensions_to_segments(&dims, &classified, false, None);
+        let (res, _) = solve_geometry(&classified, &[], &linked, 600, &SolveConfig::default(), false);
+        assert_eq!(res.constrained_count, 2);
+        assert!(
+            res.max_error_mm < 1.5,
+            "expected sub-1.5mm metric rectification error, got {} mm",
+            res.max_error_mm
+        );
+    }
+
+    #[test]
+    fn end_to_end_pipeline_on_png_bytes() {
+        // Encode a small synthetic PNG floorplan and run full process_bytes
+        let mut img = image::GrayImage::from_pixel(320, 240, image::Luma([255u8]));
+        for t in 0..3u32 {
+            for x in 40..=260 {
+                img.put_pixel(x, 40 + t, image::Luma([10u8]));
+                img.put_pixel(x, 190 + t, image::Luma([10u8]));
+            }
+            for y in 40..=192 {
+                img.put_pixel(40 + t, y, image::Luma([10u8]));
+                img.put_pixel(260 + t, y, image::Luma([10u8]));
+            }
+        }
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+
+        let out = process_bytes(&buf, "test_plan.png", 0, &PipelineOptions::default(), None).unwrap();
+        assert_eq!(out.file_type, "image");
+        assert!(out.solve_result.solved_segments.len() >= 4);
+        assert!(out.solve_result.width_m > 0.0 && out.solve_result.height_m > 0.0);
+    }
+}

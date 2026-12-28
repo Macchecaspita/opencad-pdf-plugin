@@ -28,6 +28,7 @@ pub mod imgsize;
 pub mod manual;
 pub mod pixels;
 pub mod plan2dxf;
+pub mod raster2dxf;
 pub mod render;
 mod ribbon;
 pub mod tools;
@@ -41,8 +42,8 @@ static MANIFEST: PluginManifest = PluginManifest {
     name: "PDF Tools",
     version: env!("CARGO_PKG_VERSION"),
     description: "PDF pages as images: insert, scale, clip, one colour transparent, order. \
-                  The Raster tab does the same with photos, scans and maps. In its own tab, Plan2DXF turns architectural drawings (vector PDFs or scans) into \
-                  lines, dimensions and hatches on their own layers.",
+                  The Raster tab does the same with photos, scans and maps. In its own tab, Plan2DXF + Raster2DXF Metrico turns architectural drawings (vector PDFs or scans) into \
+                  rectified metric lines, circles, dimensions and hatches on their own layers.",
     api_version: ApiVersion::CURRENT,
     ribbon_order: 61,
     xdata_apps: &[],

@@ -12,13 +12,29 @@ use std::sync::Mutex;
 
 use ocs_plugin_api::host::codec;
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogValue};
-use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand, LayerConfig, TableOperation};
+use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand, LayerConfig, PreviewWire, TableOperation};
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
 
 use codec::entities::{BoundaryEdge, BoundaryPath, BoundaryPathFlags, Dimension, DimensionLinear, Hatch, Line, PolylineEdge, Text};
-use codec::{Color, EntityType, LineWeight, Vector2, Vector3};
+use codec::{Color, EntityType, Handle, LineWeight, Vector2, Vector3};
 use plan2dxf_core::model::{lineweight, BLACK};
 use plan2dxf_core::{convert, Layer, Options, Rgb};
+
+use crate::raster2dxf::{self, DimStyleKind, PipelineOptions, SolveConfig, UnitMode, VectorMode};
+
+/// Pending Raster2DXF Metrico job waiting for the options dialog submission.
+struct PendingR2d {
+    path: String,
+    page: Option<usize>, // None = all pages, Some(1..=N) = 1-based page
+    opts: PipelineOptions,
+}
+
+static PENDING_R2D: Mutex<Option<PendingR2d>> = Mutex::new(None);
+static PENDING_FILLET: Mutex<Option<(Handle, Handle)>> = Mutex::new(None);
+static PENDING_AUTOFILLET: Mutex<Option<(f64, bool)>> = Mutex::new(None);
+static PENDING_CALIBRA_PTS: Mutex<Option<([f64; 3], [f64; 3])>> = Mutex::new(None);
+static PENDING_CALIBRA_APPLY: Mutex<Option<([f64; 3], [f64; 3], f64)>> = Mutex::new(None);
+static LAST_R2D_HANDLES: Mutex<Vec<Handle>> = Mutex::new(Vec::new());
 
 /// Scale of the drawings to import (100 = 1:100); `None`: found from the
 /// dimension values. The result is in real millimetres.
@@ -78,6 +94,35 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
         "P2D_IMPORTA_SCELTA" => {
             if let Some((path, page)) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 import_pages(host, &path, page);
+            }
+        }
+        "P2D_R2D" => r2d_start(host, rest.trim().trim_matches('"')),
+        "P2D_R2D_RUN" => {
+            if let Some(job) = PENDING_R2D.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                r2d_execute(host, job);
+            }
+        }
+        "P2D_FILLET" => fillet_start(host),
+        "P2D_FILLET_APPLY" => {
+            if let Some((h1, h2)) = PENDING_FILLET.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                fillet_apply(host, h1, h2);
+            }
+        }
+        "P2D_AUTOFILLET" => autofillet_start(host),
+        "P2D_AUTOFILLET_APPLY" => {
+            if let Some((tol, all_lines)) = PENDING_AUTOFILLET.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                autofillet_apply(host, tol, all_lines);
+            }
+        }
+        "P2D_CALIBRA" => calibra_start(host),
+        "P2D_CALIBRA_DIALOG" => {
+            if let Some((p1, p2)) = PENDING_CALIBRA_PTS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                host.start_interactive(Box::new(CalibraDistanceDialog { p1, p2 }));
+            }
+        }
+        "P2D_CALIBRA_APPLY" => {
+            if let Some((p1, p2, real_m)) = PENDING_CALIBRA_APPLY.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                calibra_apply(host, p1, p2, real_m);
             }
         }
         _ => return false,
@@ -584,6 +629,743 @@ fn add_drawing(host: &mut dyn HostApi, d: &plan2dxf_core::Drawing, tag: &str) {
     }
 }
 
+// ── Raster2DXF Metrico (native Rust integration) ────────────────────────────
+
+const R2D_CYAN: [f32; 4] = [0.30, 0.78, 0.96, 1.0];
+const R2D_GREEN: [f32; 4] = [0.30, 0.85, 0.45, 1.0];
+
+fn r2d_start(host: &mut dyn HostApi, path: &str) {
+    if path.is_empty() {
+        host.push_error("P2D_R2D: nessun file scelto. Usa il pulsante «Raster2DXF Metrico» o passa il percorso del file.");
+        return;
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            host.push_error(&format!("P2D_R2D: {path}: {e}"));
+            return;
+        }
+    };
+    let is_pdf = path.to_ascii_lowercase().ends_with(".pdf")
+        || bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-");
+    let pages = if is_pdf {
+        crate::render::page_count(&bytes).unwrap_or(1).max(1)
+    } else {
+        1
+    };
+    host.start_interactive(Box::new(R2dOptionsDialog {
+        path: path.to_string(),
+        pages,
+        default_scale: scale().unwrap_or(0.0),
+    }));
+}
+
+struct R2dOptionsDialog {
+    path: String,
+    pages: usize,
+    default_scale: f64,
+}
+
+impl InteractiveCommand for R2dOptionsDialog {
+    fn prompt(&self) -> String {
+        "Raster2DXF Metrico: configura opzioni di vettorializzazione".into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::NeedPoint
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        let name = Path::new(&self.path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let mut dlg = DialogDef::new("Raster2DXF Metrico — Opzioni di digitalizzazione")
+            .with_control(DialogControl::InfoText {
+                text: format!(
+                    "File: «{name}» — vettorializzazione metrica nativa (1 unità CAD = 1 m) con AI Refiner, classificazione layer (MURI/SCALE/FINESTRE/QUOTE) e rettifica ai minimi quadrati."
+                ),
+                align_h: None,
+            });
+
+        if self.pages > 1 {
+            let mut opts = vec!["Tutti i fogli, uno accanto all'altro".to_string()];
+            opts.extend((1..=self.pages).map(|p| format!("Foglio {p}")));
+            dlg = dlg.with_control(DialogControl::Choice {
+                id: "sheet".into(),
+                label: format!("Foglio PDF ({} pagine)", self.pages),
+                options: opts,
+                default_index: 1,
+            });
+        }
+
+        dlg = dlg
+            .with_control(DialogControl::Choice {
+                id: "mode".into(),
+                label: "Modalità vettorializzazione".into(),
+                options: vec![
+                    "Auto (PDF vettoriale o Scheletro)".into(),
+                    "Scheletro (linea centrale Zhang-Suen)".into(),
+                    "Contorni (bordi inchiostro)".into(),
+                    "PDF Vettoriale nativo".into(),
+                ],
+                default_index: 0,
+            })
+            .with_control(DialogControl::Choice {
+                id: "unit".into(),
+                label: "Unità disegno sorgente".into(),
+                options: vec![
+                    "Auto (rileva m / cm / mm)".into(),
+                    "Metri (m)".into(),
+                    "Centimetri (cm → m)".into(),
+                    "Millimetri (mm → m)".into(),
+                ],
+                default_index: 0,
+            })
+            .with_control(DialogControl::Choice {
+                id: "dimstyle".into(),
+                label: "Stile quote CAD".into(),
+                options: vec![
+                    "HAWKE (prototipo con BLK1 e ROMANS)".into(),
+                    "METRICO_M (standard metrico)".into(),
+                ],
+                default_index: 0,
+            })
+            .with_control(DialogControl::Number {
+                id: "sensitivity".into(),
+                label: "Sensibilità soglia inchiostro (0.1–0.9)".into(),
+                default: 0.62,
+                min: Some(0.10),
+                max: Some(0.95),
+                step: Some(0.05),
+            })
+            .with_control(DialogControl::Number {
+                id: "min_len".into(),
+                label: "Lunghezza minima segmenti isolati (px)".into(),
+                default: 10.0,
+                min: Some(4.0),
+                max: Some(80.0),
+                step: Some(1.0),
+            })
+            .with_control(DialogControl::Number {
+                id: "scale_denom".into(),
+                label: "Scala nominale fallback 1:N (0 = solo da quote)".into(),
+                default: self.default_scale,
+                min: Some(0.0),
+                max: Some(5000.0),
+                step: Some(50.0),
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "deskew".into(),
+                label: "Raddrizzamento automatico scansione (Deskew)".into(),
+                default: true,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "ai_refiner".into(),
+                label: "AI Refiner (Auto-Fillet R=0 angoli, testate muri, correzione testi IT)".into(),
+                default: true,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "classify".into(),
+                label: "Classifica layer (MURI, SCALE, FINESTRE, separa QUOTE_DISEGNATE)".into(),
+                default: true,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "rectify".into(),
+                label: "Rettifica geometrica ai minimi quadrati (salda vertici + ortogonalità + quote)".into(),
+                default: true,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "circles".into(),
+                label: "Rileva cerchi".into(),
+                default: true,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "include_dims".into(),
+                label: "Inserisci quote CAD lineari sul layer QUOTE".into(),
+                default: true,
+            })
+            .with_control(DialogControl::Checkbox {
+                id: "include_texts".into(),
+                label: "Inserisci testi stanze sul layer TESTI".into(),
+                default: true,
+            })
+            .submit_label("Digitalizza in CAD")
+            .cancel_label("Annulla")
+            .width(520.0);
+
+        Some(dlg)
+    }
+
+    fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
+        let DialogResponse::Submitted(m) = response else {
+            return CommandStep::Cancel;
+        };
+        let get_choice = |k: &str, def: usize| match m.get(k) {
+            Some(DialogValue::Choice { index, .. }) => *index,
+            _ => def,
+        };
+        let get_bool = |k: &str, def: bool| match m.get(k) {
+            Some(DialogValue::Bool(b)) => *b,
+            _ => def,
+        };
+        let get_num = |k: &str, def: f64| match m.get(k) {
+            Some(DialogValue::Number(v)) if v.is_finite() => *v,
+            _ => def,
+        };
+
+        let page = if self.pages > 1 {
+            let idx = get_choice("sheet", 1);
+            (idx > 0).then_some(idx)
+        } else {
+            Some(1)
+        };
+
+        let vector_mode = match get_choice("mode", 0) {
+            1 => VectorMode::Skeleton,
+            2 => VectorMode::Contours,
+            3 => VectorMode::PdfVector,
+            _ => VectorMode::Auto,
+        };
+        let unit_mode = match get_choice("unit", 0) {
+            1 => UnitMode::Meters,
+            2 => UnitMode::Centimeters,
+            3 => UnitMode::Millimeters,
+            _ => UnitMode::Auto,
+        };
+        let dimstyle = match get_choice("dimstyle", 0) {
+            1 => DimStyleKind::MetricoM,
+            _ => DimStyleKind::Hawke,
+        };
+        let scale_denom = get_num("scale_denom", self.default_scale);
+
+        let opts = PipelineOptions {
+            vector_mode,
+            min_line_length_px: get_num("min_len", 10.0).clamp(4.0, 120.0),
+            threshold_sensitivity: get_num("sensitivity", 0.62).clamp(0.05, 0.95),
+            deskew: get_bool("deskew", true),
+            detect_circles: get_bool("circles", true),
+            merge_tolerance_px: 3.0,
+            enable_ai_refiner: get_bool("ai_refiner", true),
+            classify_layers: get_bool("classify", true),
+            separate_drawn_dim_lines: get_bool("classify", true),
+            known_scale_denom: (scale_denom > 0.0).then_some(scale_denom),
+            solve: SolveConfig {
+                unit_mode,
+                rectify_geometry: get_bool("rectify", true),
+                include_dimensions: get_bool("include_dims", true),
+                include_texts: get_bool("include_texts", true),
+                dimstyle,
+                ..SolveConfig::default()
+            },
+        };
+
+        *PENDING_R2D.lock().unwrap_or_else(|e| e.into_inner()) = Some(PendingR2d {
+            path: self.path.clone(),
+            page,
+            opts,
+        });
+        CommandStep::Dispatch("P2D_R2D_RUN".into())
+    }
+}
+
+fn r2d_execute(host: &mut dyn HostApi, job: PendingR2d) {
+    let bytes = match std::fs::read(&job.path) {
+        Ok(b) => b,
+        Err(e) => {
+            host.push_error(&format!("P2D_R2D: {}: {e}", job.path));
+            return;
+        }
+    };
+    let is_pdf = job.path.to_ascii_lowercase().ends_with(".pdf")
+        || bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-");
+    let page_count = if is_pdf {
+        crate::render::page_count(&bytes).unwrap_or(1).max(1)
+    } else {
+        1
+    };
+    let pages: Vec<usize> = match job.page {
+        Some(p) => vec![p.clamp(1, page_count)],
+        None => (1..=page_count).collect(),
+    };
+    let filename = Path::new(&job.path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "disegno".to_string());
+    let ocr = reader();
+
+    host.begin_undo_group("Raster2DXF Metrico");
+    let mut cursor_x = 0.0f64;
+    let mut all_handles = Vec::new();
+    for &p1 in &pages {
+        let tag = if pages.len() > 1 {
+            format!("P2D_R2D (foglio {p1}): ")
+        } else {
+            "P2D_R2D: ".to_string()
+        };
+        match raster2dxf::process_bytes(&bytes, &filename, p1 - 1, &job.opts, ocr.as_deref()) {
+            Ok(out) => {
+                let handles = raster2dxf::cad_emit::emit_to_host(host, &out, &job.opts.solve, cursor_x, 0.0, &tag);
+                all_handles.extend(handles);
+                let w = out.solve_result.width_m.max(0.5);
+                cursor_x += w + (w * 0.15).max(0.6);
+            }
+            Err(e) => {
+                host.push_error(&format!("{tag}{e}"));
+            }
+        }
+    }
+    host.end_undo_group();
+    if !all_handles.is_empty() {
+        *LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = all_handles;
+        host.set_dirty();
+    }
+}
+
+// ── P2D_FILLET: AutoCAD-style Fillet R=0 on 2 Line entities ──────────────────
+
+fn collect_line_snapshots(host: &dyn HostApi) -> Vec<(Handle, [f64; 2], [f64; 2])> {
+    host.document()
+        .entities()
+        .filter_map(|e| match e {
+            EntityType::Line(l) => Some((l.common.handle, [l.start.x, l.start.y], [l.end.x, l.end.y])),
+            _ => None,
+        })
+        .collect()
+}
+
+fn nearest_line(lines: &[(Handle, [f64; 2], [f64; 2])], pt: [f64; 3], exclude: Option<Handle>) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, &(h, a, b)) in lines.iter().enumerate() {
+        if exclude == Some(h) {
+            continue;
+        }
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 < 1e-12 {
+            0.0
+        } else {
+            (((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+        };
+        let d = (pt[0] - (a[0] + t * dx)).hypot(pt[1] - (a[1] + t * dy));
+        if best.is_none_or(|b| d < b.1) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+fn fillet_start(host: &mut dyn HostApi) {
+    // If exactly 2 lines are already selected, apply Fillet R=0 right away!
+    let sel_lines: Vec<Handle> = host
+        .selection()
+        .iter()
+        .copied()
+        .filter(|&h| matches!(host.document().get_entity(h), Some(EntityType::Line(_))))
+        .collect();
+    if sel_lines.len() == 2 {
+        fillet_apply(host, sel_lines[0], sel_lines[1]);
+        return;
+    }
+    let lines = collect_line_snapshots(host);
+    if lines.len() < 2 {
+        host.push_error("P2D_FILLET: servono almeno 2 linee nel disegno.");
+        return;
+    }
+    host.start_interactive(Box::new(FilletR0Tool { lines, first: None }));
+}
+
+struct FilletR0Tool {
+    lines: Vec<(Handle, [f64; 2], [f64; 2])>,
+    first: Option<usize>,
+}
+
+impl InteractiveCommand for FilletR0Tool {
+    fn prompt(&self) -> String {
+        match self.first {
+            None => "P2D_FILLET (R=0): clicca sulla prima linea da raccordare".into(),
+            Some(_) => "P2D_FILLET (R=0): clicca sulla seconda linea da raccordare".into(),
+        }
+    }
+
+    fn on_point(&mut self, pt: [f64; 3]) -> CommandStep {
+        match self.first {
+            None => {
+                if let Some(i) = nearest_line(&self.lines, pt, None) {
+                    self.first = Some(i);
+                }
+                CommandStep::NeedPoint
+            }
+            Some(i1) => {
+                let h1 = self.lines[i1].0;
+                if let Some(i2) = nearest_line(&self.lines, pt, Some(h1)) {
+                    let h2 = self.lines[i2].0;
+                    *PENDING_FILLET.lock().unwrap_or_else(|e| e.into_inner()) = Some((h1, h2));
+                    CommandStep::Dispatch("P2D_FILLET_APPLY".into())
+                } else {
+                    CommandStep::NeedPoint
+                }
+            }
+        }
+    }
+
+    fn on_cursor_move(&mut self, pt: [f64; 3]) -> Vec<PreviewWire> {
+        let mut wires = Vec::new();
+        let line_wire = |a: [f64; 2], b: [f64; 2], col: [f32; 4]| {
+            PreviewWire::with_color(vec![[a[0], a[1], 0.0], [b[0], b[1], 0.0]], col)
+        };
+        if let Some(i1) = self.first {
+            let (h1, a1, b1) = self.lines[i1];
+            wires.push(line_wire(a1, b1, R2D_GREEN));
+            if let Some(i2) = nearest_line(&self.lines, pt, Some(h1)) {
+                let (_, a2, b2) = self.lines[i2];
+                wires.push(line_wire(a2, b2, R2D_CYAN));
+                if let Ok((na1, na2, nb1, nb2)) = raster2dxf::refiner::fillet_two_lines_r0(a1, b1, a2, b2) {
+                    wires.push(line_wire(na1, na2, R2D_GREEN));
+                    wires.push(line_wire(nb1, nb2, R2D_GREEN));
+                }
+            }
+        } else if let Some(i) = nearest_line(&self.lines, pt, None) {
+            let (_, a, b) = self.lines[i];
+            wires.push(line_wire(a, b, R2D_CYAN));
+        }
+        wires
+    }
+}
+
+fn fillet_apply(host: &mut dyn HostApi, h1: Handle, h2: Handle) {
+    let (mut l1, mut l2) = match (host.document().get_entity(h1), host.document().get_entity(h2)) {
+        (Some(EntityType::Line(a)), Some(EntityType::Line(b))) => (a.clone(), b.clone()),
+        _ => {
+            host.push_error("P2D_FILLET: le due entità devono essere linee.");
+            return;
+        }
+    };
+    match raster2dxf::refiner::fillet_two_lines_r0(
+        [l1.start.x, l1.start.y],
+        [l1.end.x, l1.end.y],
+        [l2.start.x, l2.start.y],
+        [l2.end.x, l2.end.y],
+    ) {
+        Ok((a1, a2, b1, b2)) => {
+            l1.start = Vector3::new(a1[0], a1[1], l1.start.z);
+            l1.end = Vector3::new(a2[0], a2[1], l1.end.z);
+            l2.start = Vector3::new(b1[0], b1[1], l2.start.z);
+            l2.end = Vector3::new(b2[0], b2[1], l2.end.z);
+            host.begin_undo_group("Fillet R=0");
+            host.update_entity(EntityType::Line(l1));
+            host.update_entity(EntityType::Line(l2));
+            host.end_undo_group();
+            host.set_dirty();
+            host.push_info("P2D_FILLET: angolo raccordato a spigolo vivo (R=0).");
+        }
+        Err(e) => host.push_error(&format!("P2D_FILLET: {e}")),
+    }
+}
+
+// ── P2D_AUTOFILLET: Batch L/T corner closing on MURI or selected lines ───────
+
+fn autofillet_start(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(AutoFilletDialog));
+}
+
+struct AutoFilletDialog;
+
+impl InteractiveCommand for AutoFilletDialog {
+    fn prompt(&self) -> String {
+        "Chiudi angoli (Auto-Fillet R=0)".into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::NeedPoint
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(
+            DialogDef::new("Chiudi angoli — Auto-Fillet R=0")
+                .with_control(DialogControl::InfoText {
+                    text: "Estende e raccorda automaticamente gli spigoli ortogonali (L e T) con micro-gap entro la tolleranza indicata.".into(),
+                    align_h: None,
+                })
+                .with_control(DialogControl::Number {
+                    id: "tol".into(),
+                    label: "Gap massimo da chiudere (unità disegno, es. 0.15 m)".into(),
+                    default: 0.15,
+                    min: Some(0.005),
+                    max: Some(10.0),
+                    step: Some(0.05),
+                })
+                .with_control(DialogControl::Choice {
+                    id: "scope".into(),
+                    label: "Linee su cui operare".into(),
+                    options: vec![
+                        "Linee selezionate (o layer MURI se nessuna selezione)".into(),
+                        "Tutte le linee del disegno".into(),
+                    ],
+                    default_index: 0,
+                })
+                .submit_label("Chiudi angoli")
+                .cancel_label("Annulla")
+                .width(460.0),
+        )
+    }
+
+    fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
+        let DialogResponse::Submitted(m) = response else {
+            return CommandStep::Cancel;
+        };
+        let tol = match m.get("tol") {
+            Some(DialogValue::Number(v)) if *v > 0.0 => *v,
+            _ => 0.15,
+        };
+        let all_lines = matches!(m.get("scope"), Some(DialogValue::Choice { index: 1, .. }));
+        *PENDING_AUTOFILLET.lock().unwrap_or_else(|e| e.into_inner()) = Some((tol, all_lines));
+        CommandStep::Dispatch("P2D_AUTOFILLET_APPLY".into())
+    }
+}
+
+fn autofillet_apply(host: &mut dyn HostApi, tol: f64, all_lines: bool) {
+    let sel: Vec<Handle> = host.selection().to_vec();
+    let targets: Vec<Line> = if !all_lines && !sel.is_empty() {
+        sel.iter()
+            .filter_map(|&h| match host.document().get_entity(h) {
+                Some(EntityType::Line(l)) => Some(l.clone()),
+                _ => None,
+            })
+            .collect()
+    } else {
+        host.document()
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::Line(l) if all_lines || l.common.layer.eq_ignore_ascii_case("MURI") => Some(l.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    if targets.len() < 2 {
+        host.push_error("P2D_AUTOFILLET: servono almeno 2 linee (selezionale o assicurati che esista il layer MURI).");
+        return;
+    }
+
+    let raw: Vec<([f64; 2], [f64; 2])> = targets
+        .iter()
+        .map(|l| ([l.start.x, l.start.y], [l.end.x, l.end.y]))
+        .collect();
+    let (fixed, closed) = raster2dxf::refiner::auto_fillet_cad_lines(&raw, tol);
+    if closed == 0 {
+        host.push_info("P2D_AUTOFILLET: nessun angolo aperto trovato entro la tolleranza indicata.");
+        return;
+    }
+
+    host.begin_undo_group("Auto-Fillet R=0");
+    let mut updated = 0usize;
+    for (orig, &(na, nb)) in targets.iter().zip(&fixed) {
+        let changed = (orig.start.x - na[0]).hypot(orig.start.y - na[1]) > 1e-7
+            || (orig.end.x - nb[0]).hypot(orig.end.y - nb[1]) > 1e-7;
+        if changed {
+            let mut l = orig.clone();
+            l.start = Vector3::new(na[0], na[1], l.start.z);
+            l.end = Vector3::new(nb[0], nb[1], l.end.z);
+            if host.update_entity(EntityType::Line(l)) {
+                updated += 1;
+            }
+        }
+    }
+    host.end_undo_group();
+    host.set_dirty();
+    host.push_info(&format!("P2D_AUTOFILLET: chiusi {closed} angoli ({updated} linee aggiornate)."));
+}
+
+// ── P2D_CALIBRA: 2-point metric calibration directly in CAD ──────────────────
+
+fn calibra_start(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(Calibra2PtTool { p1: None }));
+}
+
+struct Calibra2PtTool {
+    p1: Option<[f64; 3]>,
+}
+
+impl InteractiveCommand for Calibra2PtTool {
+    fn prompt(&self) -> String {
+        match self.p1 {
+            None => "P2D_CALIBRA: clicca il primo punto di misura nota".into(),
+            Some(_) => "P2D_CALIBRA: clicca il secondo punto di misura nota".into(),
+        }
+    }
+
+    fn on_point(&mut self, pt: [f64; 3]) -> CommandStep {
+        match self.p1 {
+            None => {
+                self.p1 = Some(pt);
+                CommandStep::NeedPoint
+            }
+            Some(p1) => {
+                let d = (pt[0] - p1[0]).hypot(pt[1] - p1[1]);
+                if d < 1e-6 {
+                    return CommandStep::NeedPoint;
+                }
+                *PENDING_CALIBRA_PTS.lock().unwrap_or_else(|e| e.into_inner()) = Some((p1, pt));
+                CommandStep::Dispatch("P2D_CALIBRA_DIALOG".into())
+            }
+        }
+    }
+
+    fn on_cursor_move(&mut self, pt: [f64; 3]) -> Vec<PreviewWire> {
+        let Some(p1) = self.p1 else { return Vec::new() };
+        vec![PreviewWire::with_color(vec![p1, pt], R2D_CYAN)]
+    }
+}
+
+struct CalibraDistanceDialog {
+    p1: [f64; 3],
+    p2: [f64; 3],
+}
+
+impl InteractiveCommand for CalibraDistanceDialog {
+    fn prompt(&self) -> String {
+        "P2D_CALIBRA: inserisci la distanza reale in metri".into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::NeedPoint
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        let cur = (self.p2[0] - self.p1[0]).hypot(self.p2[1] - self.p1[1]);
+        Some(
+            DialogDef::new("Calibra scala metrica (2 punti)")
+                .with_control(DialogControl::InfoText {
+                    text: format!(
+                        "Distanza misurata tra i due punti: {cur:.4} unità CAD.\nInserisci la distanza reale in metri: le entità selezionate (o l'ultimo disegno Raster2DXF importato) verranno scalate con precisione."
+                    ),
+                    align_h: None,
+                })
+                .with_control(DialogControl::Number {
+                    id: "real_m".into(),
+                    label: "Distanza reale (metri)".into(),
+                    default: (cur * 100.0).round() / 100.0,
+                    min: Some(0.001),
+                    max: Some(100_000.0),
+                    step: Some(0.1),
+                })
+                .submit_label("Applica scala")
+                .cancel_label("Annulla")
+                .width(440.0),
+        )
+    }
+
+    fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
+        let DialogResponse::Submitted(m) = response else {
+            return CommandStep::Cancel;
+        };
+        let real_m = match m.get("real_m") {
+            Some(DialogValue::Number(v)) if *v > 0.0 => *v,
+            _ => return CommandStep::Cancel,
+        };
+        *PENDING_CALIBRA_APPLY.lock().unwrap_or_else(|e| e.into_inner()) = Some((self.p1, self.p2, real_m));
+        CommandStep::Dispatch("P2D_CALIBRA_APPLY".into())
+    }
+}
+
+fn scale_pt(v: Vector3, origin: [f64; 3], k: f64) -> Vector3 {
+    Vector3::new(
+        origin[0] + (v.x - origin[0]) * k,
+        origin[1] + (v.y - origin[1]) * k,
+        v.z,
+    )
+}
+
+fn calibra_apply(host: &mut dyn HostApi, p1: [f64; 3], p2: [f64; 3], real_m: f64) {
+    let cur = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+    if cur < 1e-6 || real_m <= 0.0 {
+        host.push_error("P2D_CALIBRA: distanza non valida.");
+        return;
+    }
+    let k = real_m / cur;
+
+    let mut handles: Vec<Handle> = host.selection().to_vec();
+    if handles.is_empty() {
+        let last = LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        handles = last
+            .into_iter()
+            .filter(|&h| host.document().get_entity(h).is_some())
+            .collect();
+    }
+    if handles.is_empty() {
+        // Fallback: all entities on standard Raster2DXF layers
+        handles = host
+            .document()
+            .entities()
+            .filter(|e| {
+                matches!(
+                    e.common().layer.as_str(),
+                    "MURI" | "SCALE" | "FINESTRE" | "PORTE" | "QUOTE" | "TESTI"
+                )
+            })
+            .map(|e| e.common().handle)
+            .collect();
+    }
+    if handles.is_empty() {
+        host.push_error("P2D_CALIBRA: nessuna entità da calibrare (seleziona il disegno prima di lanciare il comando).");
+        return;
+    }
+
+    host.begin_undo_group("Calibra 2 punti");
+    let mut count = 0usize;
+    for h in handles {
+        let Some(ent) = host.document().get_entity(h).cloned() else { continue };
+        let updated = match ent {
+            EntityType::Line(mut l) => {
+                l.start = scale_pt(l.start, p1, k);
+                l.end = scale_pt(l.end, p1, k);
+                EntityType::Line(l)
+            }
+            EntityType::Circle(mut c) => {
+                c.center = scale_pt(c.center, p1, k);
+                c.radius *= k;
+                EntityType::Circle(c)
+            }
+            EntityType::Text(mut t) => {
+                t.insertion_point = scale_pt(t.insertion_point, p1, k);
+                if let Some(ap) = t.alignment_point {
+                    t.alignment_point = Some(scale_pt(ap, p1, k));
+                }
+                t.height *= k;
+                EntityType::Text(t)
+            }
+            EntityType::LwPolyline(mut p) => {
+                for v in &mut p.vertices {
+                    v.location.x = p1[0] + (v.location.x - p1[0]) * k;
+                    v.location.y = p1[1] + (v.location.y - p1[1]) * k;
+                }
+                EntityType::LwPolyline(p)
+            }
+            EntityType::Dimension(mut d) => {
+                if let Dimension::Linear(ref mut dl) = *d {
+                    dl.first_point = scale_pt(dl.first_point, p1, k);
+                    dl.second_point = scale_pt(dl.second_point, p1, k);
+                    dl.definition_point = scale_pt(dl.definition_point, p1, k);
+                    dl.base.definition_point = scale_pt(dl.base.definition_point, p1, k);
+                    dl.refresh_measurement();
+                }
+                EntityType::Dimension(d)
+            }
+            other => other,
+        };
+        if host.update_entity(updated) {
+            count += 1;
+        }
+    }
+    host.end_undo_group();
+    host.set_dirty();
+    host.push_info(&format!(
+        "P2D_CALIBRA: calibrate {count} entità (fattore {k:.6}, distanza {cur:.4} → {real_m:.3} m)."
+    ));
+}
+
 // ── Ribbon ──────────────────────────────────────────────────────────────────
 
 pub struct Plan2DxfModule;
@@ -600,45 +1382,84 @@ impl CadModule for Plan2DxfModule {
     fn ribbon_groups(&self) -> &[RibbonGroup] {
         static GROUPS: std::sync::OnceLock<Vec<RibbonGroup>> = std::sync::OnceLock::new();
         GROUPS.get_or_init(|| {
-            vec![RibbonGroup {
-                title: "Importa",
-                tools: vec![
-                    RibbonItem::LargeTool(ToolDef {
-                        id: "P2D_IMPORTA",
-                        label: "Importa disegno",
-                        icon: IconKind::Svg(include_bytes!("../icons/p2d_import.svg")),
-                        event: ModuleEvent::PluginFileDialog {
-                            command: "P2D_IMPORTA".to_string(),
-                            title: "Scegli il disegno da importare".to_string(),
-                            filter_name: "Disegni".to_string(),
-                            extensions: ["pdf", "png", "jpg", "jpeg", "tif", "tiff"].iter().map(|e| e.to_string()).collect(),
-                        },
-                    }),
-                    RibbonItem::LargeTool(ToolDef {
-                        id: "P2D_IMPARA",
-                        label: "Impara",
-                        icon: IconKind::Svg(include_bytes!("../icons/p2d_learn.svg")),
-                        event: ModuleEvent::PluginFileDialog {
-                            command: "P2D_IMPARA".to_string(),
-                            title: "Scegli il file da cui hai ridisegnato il disegno aperto".to_string(),
-                            filter_name: "Disegni".to_string(),
-                            extensions: ["pdf", "png", "jpg", "jpeg", "tif", "tiff"].iter().map(|e| e.to_string()).collect(),
-                        },
-                    }),
-                    RibbonItem::LargeTool(ToolDef {
-                        id: "P2D_DIMENTICA",
-                        label: "Dimentica",
-                        icon: IconKind::Svg(include_bytes!("../icons/p2d_forget.svg")),
-                        event: ModuleEvent::Command("P2D_DIMENTICA".to_string()),
-                    }),
-                    RibbonItem::LargeTool(ToolDef {
-                        id: "P2D_SCALA",
-                        label: "Scala",
-                        icon: IconKind::Svg(include_bytes!("../icons/p2d_scale.svg")),
-                        event: ModuleEvent::Command("P2D_SCALA".to_string()),
-                    }),
-                ],
-            }]
+            vec![
+                RibbonGroup {
+                    title: "Importa",
+                    tools: vec![
+                        RibbonItem::LargeTool(ToolDef {
+                            id: "P2D_IMPORTA",
+                            label: "Importa disegno",
+                            icon: IconKind::Svg(include_bytes!("../icons/p2d_import.svg")),
+                            event: ModuleEvent::PluginFileDialog {
+                                command: "P2D_IMPORTA".to_string(),
+                                title: "Scegli il disegno da importare".to_string(),
+                                filter_name: "Disegni".to_string(),
+                                extensions: ["pdf", "png", "jpg", "jpeg", "tif", "tiff"].iter().map(|e| e.to_string()).collect(),
+                            },
+                        }),
+                        RibbonItem::LargeTool(ToolDef {
+                            id: "P2D_IMPARA",
+                            label: "Impara",
+                            icon: IconKind::Svg(include_bytes!("../icons/p2d_learn.svg")),
+                            event: ModuleEvent::PluginFileDialog {
+                                command: "P2D_IMPARA".to_string(),
+                                title: "Scegli il file da cui hai ridisegnato il disegno aperto".to_string(),
+                                filter_name: "Disegni".to_string(),
+                                extensions: ["pdf", "png", "jpg", "jpeg", "tif", "tiff"].iter().map(|e| e.to_string()).collect(),
+                            },
+                        }),
+                        RibbonItem::LargeTool(ToolDef {
+                            id: "P2D_DIMENTICA",
+                            label: "Dimentica",
+                            icon: IconKind::Svg(include_bytes!("../icons/p2d_forget.svg")),
+                            event: ModuleEvent::Command("P2D_DIMENTICA".to_string()),
+                        }),
+                        RibbonItem::LargeTool(ToolDef {
+                            id: "P2D_SCALA",
+                            label: "Scala",
+                            icon: IconKind::Svg(include_bytes!("../icons/p2d_scale.svg")),
+                            event: ModuleEvent::Command("P2D_SCALA".to_string()),
+                        }),
+                    ],
+                },
+                RibbonGroup {
+                    title: "Raster2DXF Metrico",
+                    tools: vec![
+                        RibbonItem::LargeTool(ToolDef {
+                            id: "P2D_R2D",
+                            label: "Raster2DXF Metrico",
+                            icon: IconKind::Svg(include_bytes!("../icons/r2d_scan.svg")),
+                            event: ModuleEvent::PluginFileDialog {
+                                command: "P2D_R2D".to_string(),
+                                title: "Scegli PDF o immagine raster da digitalizzare in metri".to_string(),
+                                filter_name: "Disegni e Scansioni".to_string(),
+                                extensions: ["pdf", "png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "gif"]
+                                    .iter()
+                                    .map(|e| e.to_string())
+                                    .collect(),
+                            },
+                        }),
+                        RibbonItem::LargeTool(ToolDef {
+                            id: "P2D_FILLET",
+                            label: "Fillet R=0",
+                            icon: IconKind::Svg(include_bytes!("../icons/r2d_fillet.svg")),
+                            event: ModuleEvent::Command("P2D_FILLET".to_string()),
+                        }),
+                        RibbonItem::LargeTool(ToolDef {
+                            id: "P2D_AUTOFILLET",
+                            label: "Chiudi angoli",
+                            icon: IconKind::Svg(include_bytes!("../icons/r2d_autofillet.svg")),
+                            event: ModuleEvent::Command("P2D_AUTOFILLET".to_string()),
+                        }),
+                        RibbonItem::LargeTool(ToolDef {
+                            id: "P2D_CALIBRA",
+                            label: "Calibra 2 punti",
+                            icon: IconKind::Svg(include_bytes!("../icons/r2d_calibra.svg")),
+                            event: ModuleEvent::Command("P2D_CALIBRA".to_string()),
+                        }),
+                    ],
+                },
+            ]
         })
     }
 }
