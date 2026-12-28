@@ -12,6 +12,10 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.6.1] - 2026-12-28
+
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.0.
+
 ### Aggiunto
 
 - **Raster2DXF Metrico**: la cornice del foglio e il cartiglio vanno sul nuovo layer
