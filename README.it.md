@@ -123,7 +123,7 @@ CC BY-SA 4.0: vedi [models/LICENSE.md](models/LICENSE.md).
 
 ## Compatibilità
 
-Compilato per Open CAD Studio **v2026.52** (Plugin API 81). Il CAD rifiuta i plugin
+Compilato per Open CAD Studio **v2026.53** (Plugin API 108). Il CAD rifiuta i plugin
 compilati per un'altra versione: per una versione nuova si aggiorna `rev` in
 `Cargo.toml` e `api_version` in `plugin.toml`.
 

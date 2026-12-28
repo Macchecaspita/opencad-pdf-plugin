@@ -12,6 +12,15 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.5.1] - 2026-12-28
+
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108): con le versioni
+> precedenti questa versione non si carica.
+
+### Modificato
+- Compilato per **Open CAD Studio v2026.53** (Plugin API 108). Nessun cambiamento
+  nelle funzioni del plugin.
+
 ## [0.5.0] - 2026-12-21
 
 ### Aggiunto

@@ -98,5 +98,5 @@ learnt, then uninstall it. The model that reads the words is by
 
 ## Compatibility
 
-Built for Open CAD Studio **v2026.52** (Plugin API 81). Based on the code of
+Built for Open CAD Studio **v2026.53** (Plugin API 108). Based on the code of
 [Raster Tools](https://github.com/Macchecaspita/opencad-raster-plugin). GPL-3.0.

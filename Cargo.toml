@@ -1,6 +1,6 @@
 [package]
 name = "opencad-pdf-plugin"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 publish = false
 description = "PDF Tools add-on for Open CAD Studio — insert PDF pages as images, scale them, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF; Plan2DXF turns architectural drawings into lines and dimensions."
@@ -13,13 +13,13 @@ repository = "https://github.com/Macchecaspita/opencad-pdf-plugin"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Pinned to the v2026.52 release tag commit (Plugin API 81).
+# Pinned to the v2026.53 release tag commit (Plugin API 108).
 # The host refuses a plugin whose codec types differ from its own, so a build
 # works only with the CAD release it was pinned to. To target a newer Open CAD
 # Studio release, replace `rev` with that release tag's commit
 # (`git ls-remote --tags https://github.com/HakanSeven12/OpenCADStudio`) and
 # update `api_version` in plugin.toml to the API_VERSION it exports.
-ocs_plugin_api = { git = "https://github.com/HakanSeven12/OpenCADStudio", rev = "a9f1cba740f1cf0665d356f4d4ab710a8258600b", features = ["host"] }
+ocs_plugin_api = { git = "https://github.com/HakanSeven12/OpenCADStudio", rev = "ee68090f69da8216cb73d8d25d8a2f1caef09f03", features = ["host"] }
 # Reads Open CAD Studio's settings.json to follow its interface language.
 serde_json = "1"
 # tr!: the 21 languages beyond Italian and English, from i18n/<code>.json.
