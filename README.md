@@ -109,7 +109,8 @@ the proposed values usually do.
   block and, on dimensioned sheets, the title and outer dimension lines. Walls, stairs, windows, doors and the border are told apart
   on scans and photos; lines taken straight from a vector PDF all go on `MURI`.
 - **Dimensions and text**: the dimensions read that agree with the scale become CAD
-  dimensions showing the number written on the sheet, and the drawn
+  dimensions showing the number written on the sheet; those with a `~` are measured, as the
+  number could not be read. The drawn
   dimension lines are not copied; other words become text.
 
 At the end the command line gives the size found, where the scale comes from and the error

@@ -14,6 +14,7 @@ pub mod oblique;
 pub mod ocr_text;
 pub mod preprocess;
 pub mod refiner;
+pub mod reread;
 pub mod sheet;
 pub mod solver;
 pub mod vectorizer;
@@ -462,7 +463,8 @@ pub fn process_bytes(
     // Dimensions measured on the ink between their ticks, when enough agree.
     let mut agreed = None;
     if solve_cfg.manual_scale_m_per_px.is_none() && opts.known_scale_denom.is_none() && used_mode != VectorMode::PdfVector {
-        if let Some(found) = chains::read(&preprocess::make_ink_mask(&doc.gray), &dimensions) {
+        let ink = preprocess::make_ink_mask(&doc.gray);
+        if let Some(found) = chains::read(&ink, &dimensions) {
             let read = dimensions.iter().filter(|d| d.enabled).count();
             for d in &mut dimensions {
                 d.enabled = false;
@@ -477,7 +479,15 @@ pub fn process_bytes(
             }
             solve_cfg.manual_scale_m_per_px = Some(found.m_per_px);
             if opts.classify_layers && opts.separate_drawn_dim_lines {
-                let aside = chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px);
+                let (mut aside, folds) = chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px);
+                aside += chains::set_loose_aside(&mut segments, &ink);
+                let joined = chains::bridge(&mut segments, &ink);
+                if joined > 0 {
+                    ai_summary.push(format!("{joined} interruzioni dei muri chiuse seguendo l'inchiostro"));
+                }
+                let (reread, measured) =
+                    reread::complete(&doc.gray, &ink, reader, &found, &segments, &folds, &mut dimensions, &mut texts);
+                ai_summary.push(format!("{reread} quote rilette sulle tacche, {measured} non leggibili e misurate (segnate ~)"));
                 if aside > 0 {
                     ai_summary.push(format!("{aside} linee di quota, titolo e pieghe sul layer CARTIGLIO"));
                     for layer in ["MURI", "SCALE", "FINESTRE", "PORTE", sheet::LAYER] {

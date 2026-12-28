@@ -12,6 +12,25 @@ del rilascio.
 
 ## [Non rilasciato]
 
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.2.
+
+### Aggiunto
+
+- **Raster2DXF Metrico**: trovata la scala, ogni numero sulle linee di quota viene riletto
+  ingrandito e accettato solo se torna con la lunghezza disegnata. Le quote complete di
+  una tavola scritta a mano sono molte di più.
+- **Raster2DXF Metrico**: dove il numero non si legge, la quota viene misurata sul disegno
+  e segnata con `~`, per esempio `~4.76`: va controllata sul foglio.
+
+### Corretto
+
+- **Raster2DXF Metrico**: sulle tavole quotate non vengono più riportate le scritte senza
+  senso, e parole come PIANTA, PIANO e TERRA sono corrette anche se lette male.
+- **Raster2DXF Metrico**: buona parte degli assi delle porte, dei segni di sezione e dei
+  tratteggi va su `CARTIGLIO`, e le interruzioni dei muri dove l'inchiostro continua
+  vengono chiuse.
+- **Raster2DXF Metrico**: lo stesso foglio dà sempre lo stesso risultato.
+
 ## [0.6.2] - 2026-12-28
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.1.

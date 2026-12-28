@@ -718,7 +718,8 @@ fn find_word_boxes(binary: &GrayImage) -> Vec<plan2dxf_core::ocr::Boxed> {
         }
     }
 
-    let mut clusters: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    // Ordered, so that the same sheet always reads the same.
+    let mut clusters: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
     for i in 0..n {
         clusters.entry(find(&mut parent, i)).or_default().push(i);
     }

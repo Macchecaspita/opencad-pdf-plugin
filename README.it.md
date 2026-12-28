@@ -136,7 +136,8 @@ inserire; di solito vanno bene i valori proposti.
   muri, scale, finestre e porte vale per scansioni e foto; le linee prese direttamente da
   un PDF vettoriale vanno tutte su `MURI`.
 - **Quote e testi**: le quote lette che concordano con la scala diventano quote del CAD, con
-  il numero scritto sul foglio, e le linee di quota disegnate
+  il numero scritto sul foglio; quelle con `~` davanti sono misurate, perché il numero non
+  si leggeva. Le linee di quota disegnate
   non vengono ricopiate; le altre scritte diventano testi.
 
 Alla fine la riga di comando riporta le dimensioni trovate, da dove viene la scala e

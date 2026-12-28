@@ -8,6 +8,9 @@
 use crate::raster2dxf::preprocess::GrayImage;
 use crate::raster2dxf::{angle_diff_deg, sheet, DimensionConstraint, VectorSegment};
 
+/// Text of a dimension measured because its number could not be read.
+pub const MEASURED: &str = "~";
+
 /// Numbers that must agree before the scale is trusted.
 const MIN_AGREEING: usize = 3;
 /// Shorter spans confirm a scale but do not decide it: a pixel weighs too much.
@@ -42,13 +45,13 @@ pub struct Chains {
 }
 
 /// The ink seen along a direction: `t` runs along the text, `r` across it.
-struct View<'a> {
-    ink: &'a GrayImage,
-    upright: bool,
+pub(super) struct View<'a> {
+    pub(super) ink: &'a GrayImage,
+    pub(super) upright: bool,
 }
 
 impl View<'_> {
-    fn at(&self, t: f64, r: f64) -> bool {
+    pub(super) fn at(&self, t: f64, r: f64) -> bool {
         let (x, y) = if self.upright { (r, t) } else { (t, r) };
         let (x, y) = (x.round(), y.round());
         x >= 0.0
@@ -62,7 +65,16 @@ impl View<'_> {
         self.at(t, r) || self.at(t, r - 1.0) || self.at(t, r + 1.0)
     }
 
-    fn point(&self, t: f64, r: f64) -> [f64; 2] {
+    /// All the ticks of the line that passes at `t0`, in order.
+    pub(super) fn ticks(&self, t0: f64, r0: f64) -> Vec<f64> {
+        let (mut all, _) = self.walk(t0 + 1.0, r0, -1.0, 40);
+        all.extend(self.walk(t0, r0, 1.0, 40).0);
+        let mut all: Vec<f64> = all.into_iter().map(|p| p[0]).collect();
+        all.sort_by(f64::total_cmp);
+        all
+    }
+
+    pub(super) fn point(&self, t: f64, r: f64) -> [f64; 2] {
         if self.upright { [r, t] } else { [t, r] }
     }
 
@@ -130,9 +142,11 @@ impl View<'_> {
             if self.tick(t, r) {
                 run.push(t);
             } else if !run.is_empty() {
-                // A wide one is a letter or a hatch.
-                if run.len() <= 10 {
-                    found.push([(run[0] + run[run.len() - 1]) * 0.5, r]);
+                // Two close ones, on the faces of a thin wall, run together.
+                match run.len() {
+                    0..=10 => found.push([(run[0] + run[run.len() - 1]) * 0.5, r]),
+                    11..=24 => found.extend([[run[3], r], [run[run.len() - 4], r]]),
+                    _ => {}
                 }
                 run.clear();
             }
@@ -293,7 +307,7 @@ fn along(s: &VectorSegment, upright: bool) -> bool {
 
 /// Move dimension lines with their ticks, what is written outside them and
 /// folds of the paper to the layer of the title block. Returns how many.
-pub fn set_aside(segs: &mut [VectorSegment], lines: &[ChainLine], w: usize, h: usize) -> usize {
+pub fn set_aside(segs: &mut [VectorSegment], lines: &[ChainLine], w: usize, h: usize) -> (usize, Vec<(bool, f64)>) {
     let live = |s: &VectorSegment| s.enabled && s.layer != sheet::LAYER;
     let mut out = vec![false; segs.len()];
     let total: f64 = segs.iter().filter(|s| live(s)).map(|s| s.length_px).sum();
@@ -319,8 +333,9 @@ pub fn set_aside(segs: &mut [VectorSegment], lines: &[ChainLine], w: usize, h: u
             }
         }
     }
+    let mut folds = Vec::new();
     for upright in [true, false] {
-        fold(segs, &mut out, upright, w, h);
+        folds.extend(fold(segs, &mut out, upright, w, h).into_iter().map(|pos| (upright, pos)));
     }
     let mut count = 0;
     for (s, gone) in segs.iter_mut().zip(out) {
@@ -329,11 +344,119 @@ pub fn set_aside(segs: &mut [VectorSegment], lines: &[ChainLine], w: usize, h: u
             count += 1;
         }
     }
-    count
+    (count, folds)
+}
+
+/// Mean thickness of a line on the ink, in pixels.
+fn thickness(ink: &GrayImage, s: &VectorSegment) -> f64 {
+    let n = (s.length_px as usize / 2).max(1);
+    let (ux, uy) = ((s.x2 - s.x1) / s.length_px, (s.y2 - s.y1) / s.length_px);
+    let view = View { ink, upright: false };
+    let mut all: Vec<f64> = Vec::new();
+    for k in 0..=n {
+        let f = k as f64 / n as f64;
+        let (x, y) = (s.x1 + (s.x2 - s.x1) * f, s.y1 + (s.y2 - s.y1) * f);
+        let on = |d: f64| view.at(x - uy * d, y + ux * d);
+        let Some(start) = [0.0, 1.0, -1.0, 2.0, -2.0].into_iter().find(|&d| on(d)) else { continue };
+        let up = (1..9).take_while(|&d| on(start + d as f64)).count();
+        let down = (1..9).take_while(|&d| on(start - d as f64)).count();
+        all.push((up + down + 1) as f64);
+    }
+    // Where it crosses a wall it is not its own thickness.
+    all.sort_by(f64::total_cmp);
+    all.truncate((all.len() * 3).div_ceil(5));
+    all.iter().sum::<f64>() / all.len().max(1) as f64
+}
+
+fn gap(p: [f64; 2], s: &VectorSegment) -> f64 {
+    let (dx, dy) = (s.x2 - s.x1, s.y2 - s.y1);
+    let t = (((p[0] - s.x1) * dx + (p[1] - s.y1) * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);
+    (p[0] - s.x1 - t * dx).hypot(p[1] - s.y1 - t * dy)
+}
+
+/// Move thin lines that end nowhere (axes of doors, section marks, dashes)
+/// to the layer of the title block. Walls are drawn thicker.
+pub fn set_loose_aside(segs: &mut [VectorSegment], ink: &GrayImage) -> usize {
+    let mut walls: Vec<(f64, f64)> = segs
+        .iter()
+        .filter(|s| s.enabled && s.layer == "MURI" && s.length_px >= 80.0)
+        .map(|s| (thickness(ink, s), s.length_px))
+        .collect();
+    walls.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = walls.iter().map(|w| w.1).sum::<f64>() * 0.5;
+    let mut sum = 0.0;
+    let Some(wall) = walls.iter().find(|w| {
+        sum += w.1;
+        sum >= half
+    }) else {
+        return 0;
+    };
+    let wall = wall.0;
+    let loose: Vec<usize> = (0..segs.len())
+        .filter(|&i| {
+            let s = &segs[i];
+            if !s.enabled || s.layer != "MURI" || s.length_px > 90.0 || thickness(ink, s) > wall * 0.75 {
+                return false;
+            }
+            [[s.x1, s.y1], [s.x2, s.y2]]
+                .into_iter()
+                .all(|p| !segs.iter().enumerate().any(|(j, o)| j != i && o.enabled && o.layer != sheet::LAYER && gap(p, o) <= 3.5))
+        })
+        .collect();
+    for &i in &loose {
+        segs[i].layer = sheet::LAYER.to_string();
+    }
+    loose.len()
+}
+
+/// Join two pieces of the same wall line where the ink goes on between them.
+pub fn bridge(segs: &mut Vec<VectorSegment>, ink: &GrayImage) -> usize {
+    let mut joined = 0;
+    for upright in [true, false] {
+        let view = View { ink, upright };
+        let mut runs: Vec<(usize, [f64; 4])> = segs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.enabled && s.layer == "MURI" && s.length_px >= 8.0 && angle_diff_deg(s.angle_deg, if upright { 90.0 } else { 0.0 }) <= 1.5)
+            .map(|(i, s)| (i, extent(s, upright)))
+            .collect();
+        runs.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+        let mut new = Vec::new();
+        for (i, a) in &runs {
+            let pos = (a[2] + a[3]) * 0.5;
+            let next = runs.iter().filter(|(_, b)| ((b[2] + b[3]) * 0.5 - pos).abs() <= 1.6 && b[0] >= a[1]).min_by(|x, y| x.1[0].total_cmp(&y.1[0]));
+            let Some((_, b)) = next else { continue };
+            let hole = b[0] - a[1];
+            if !(1.5..=70.0).contains(&hole) {
+                continue;
+            }
+            let end = (b[2] + b[3]) * 0.5;
+            let steps = hole.ceil() as usize;
+            let inked = (0..=steps)
+                .filter(|&k| {
+                    let f = k as f64 / steps as f64;
+                    view.near(a[1] + hole * f, pos + (end - pos) * f)
+                })
+                .count();
+            if inked as f64 >= (steps + 1) as f64 * 0.85 {
+                let (p, q) = (view.point(a[1], pos), view.point(b[0], end));
+                let mut s = segs[*i].clone();
+                (s.x1, s.y1, s.x2, s.y2) = (p[0], p[1], q[0], q[1]);
+                s.id = format!("ponte_{}_{joined}", s.id);
+                s.length_px = (q[0] - p[0]).hypot(q[1] - p[1]);
+                s.angle_deg = crate::raster2dxf::normalize_angle_deg(q[0] - p[0], q[1] - p[1]);
+                new.push(s);
+                joined += 1;
+            }
+        }
+        segs.extend(new);
+    }
+    joined
 }
 
 /// A fold: a broken line from the edge of the paper across most of it.
-fn fold(segs: &[VectorSegment], out: &mut [bool], upright: bool, w: usize, h: usize) {
+fn fold(segs: &[VectorSegment], out: &mut [bool], upright: bool, w: usize, h: usize) -> Vec<f64> {
+    let mut found = Vec::new();
     let page = if upright { h } else { w } as f64;
     let parts: Vec<(usize, [f64; 4])> = segs
         .iter()
@@ -351,8 +474,10 @@ fn fold(segs: &[VectorSegment], out: &mut [bool], upright: bool, w: usize, h: us
             for (i, _) in run {
                 out[*i] = true;
             }
+            found.push(pos);
         }
     }
+    found
 }
 
 #[cfg(test)]
@@ -449,16 +574,34 @@ mod tests {
             seg(100.0, 150.0, 100.0, 500.0),
             seg(900.0, 150.0, 900.0, 500.0),
         ];
-        assert_eq!(set_aside(&mut segs, &[line], 1000, 600), 3);
+        assert_eq!(set_aside(&mut segs, &[line], 1000, 600).0, 3);
         assert!(segs[..3].iter().all(|s| s.layer == sheet::LAYER));
         assert!(segs[3..].iter().all(|s| s.layer == "MURI"));
+    }
+
+    #[test]
+    fn a_loose_thin_line_leaves_and_a_broken_wall_is_joined() {
+        let mut ink = GrayImage::new(400, 200, 0);
+        for x in 20..=380 {
+            for t in 0..4 {
+                ink.set(x, 50 + t, 255);
+            }
+        }
+        for x in 100..=140 {
+            ink.set(x, 120, 255);
+        }
+        let mut segs = vec![seg(20.0, 51.0, 180.0, 51.0), seg(200.0, 51.0, 380.0, 51.0), seg(100.0, 120.0, 140.0, 120.0)];
+        assert_eq!(set_loose_aside(&mut segs, &ink), 1);
+        assert_eq!(segs[2].layer, sheet::LAYER);
+        assert_eq!(bridge(&mut segs, &ink), 1);
+        assert_eq!((segs[3].x1, segs[3].x2), (180.0, 200.0));
     }
 
     #[test]
     fn a_fold_is_set_aside_and_a_wall_is_not() {
         let mut segs: Vec<_> = (0..6).map(|k| seg(500.0 + k as f64, k as f64 * 80.0, 500.0 + k as f64, k as f64 * 80.0 + 40.0)).collect();
         segs.push(seg(300.0, 0.0, 300.0, 590.0));
-        assert_eq!(set_aside(&mut segs, &[], 1000, 600), 6);
+        assert_eq!(set_aside(&mut segs, &[], 1000, 600), (6, vec![(true, 500.0)]));
         assert_eq!(segs[6].layer, "MURI");
     }
 }
