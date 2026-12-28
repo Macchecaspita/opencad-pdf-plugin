@@ -89,6 +89,42 @@ scan or photo) into lines, dimensions and hatches on their own layers:
   corrected; **Dimentica** (`P2D_DIMENTICA`) forgets them;
 - **Scala** (`P2D_SCALA 50`, or `AUTO` to find it from the dimensions).
 
+### Raster2DXF Metrico
+
+**Raster2DXF Metrico** (`P2D_R2D`) is a second way to import, meant for scans: the
+result is always **in metres** (1 unit = 1 m). It takes PDF, PNG, JPG, BMP, TIFF, WebP
+and GIF files. Once the file is chosen, a dialog asks for the sheet, the mode, the unit
+of the source drawing, the dimension style (`HAWKE` or `METRICO_M`) and what to insert;
+the proposed values usually do.
+
+- **Scale**: found from the dimensions read on the drawing. If they are not enough, it
+  uses the 1:N scale given in the dialog or written on the sheet, when it knows the DPI or
+  the paper size. With none of these it sets a provisional scale (100 pixels = 1 m) and
+  says so on the command line: use **Calibra 2 punti** then.
+- **Layers**: `MURI` (walls), `SCALE` (stairs), `FINESTRE` (windows), `PORTE` (doors),
+  `QUOTE` (dimensions) and `TESTI` (text). Walls, stairs, windows and doors are told apart
+  on scans and photos; lines taken straight from a vector PDF all go on `MURI`.
+- **Dimensions and text**: the dimensions read become CAD dimensions, and the drawn
+  dimension lines are not copied; other words become text.
+
+At the end the command line gives the size found, where the scale comes from and the error
+against the dimensions read. Recognition can be wrong: always check a few measurements.
+
+To finish the drawing:
+
+- **Fillet R=0** (`P2D_FILLET`): click two lines, which are extended or trimmed to meet in
+  a sharp corner. With two lines already selected it acts at once;
+- **Chiudi angoli** (`P2D_AUTOFILLET`): closes L and T corners between horizontal and
+  vertical lines no farther apart than the distance you give. It works on the selected
+  lines, on those of layer `MURI` with no selection, or on all of them. The distance is in
+  drawing units: the proposed 0.15 suits drawings in metres;
+- **Calibra 2 punti** (`P2D_CALIBRA`): select the drawing, click two points and type their
+  real distance in metres. With no selection it works on the last Raster2DXF import of that
+  drawing. If any entity cannot be scaled (solids, regions, locked layers) it changes
+  nothing and says so.
+
+### Engine and model
+
 The engine is [opencad-plan2dxf](https://github.com/Macchecaspita/opencad-plan2dxf),
 which also works in the browser and from the command line. If you have the separate
 Plan2DXF plugin, start the CAD once with this version, so that it takes over what was

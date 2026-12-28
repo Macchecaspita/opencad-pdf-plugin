@@ -12,14 +12,28 @@ del rilascio.
 
 ## [Non rilasciato]
 
-### Corretto
-- **Calibra 2 punti** (`P2D_CALIBRA`) scala tutti i tipi di entità che può
-  modificare: anche archi, retini, blocchi, testi multilinea, spline e ogni tipo
-  di quota, che prima restavano della misura vecchia.
-- Se un'entità non si può scalare (solidi, regioni, layer bloccati) Calibra non
-  modifica niente e lo dice, invece di scalare solo una parte del disegno.
-- Senza selezione Calibra lavora solo sull'ultima importazione Raster2DXF di
-  quel disegno, e non più su tutto ciò che sta sui layer MURI, QUOTE, TESTI ecc.
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.5.1.
+
+### Aggiunto
+- **Raster2DXF Metrico** (`P2D_R2D`), nella scheda Plan2DXF: trasforma una
+  scansione, una foto o un PDF in un disegno **in metri** (1 unità = 1 m).
+  Ricava la scala dalle quote scritte sul disegno, raddrizza la scansione,
+  riporta muri, scale, finestre e porte sui loro layer e inserisce quote e testi
+  modificabili. Una finestra permette di scegliere foglio, unità, stile delle
+  quote e cosa inserire.
+- **Fillet R=0** (`P2D_FILLET`): prolunga o accorcia due linee fino a formare uno
+  spigolo vivo.
+- **Chiudi angoli** (`P2D_AUTOFILLET`): chiude in una volta gli angoli rimasti
+  aperti tra linee orizzontali e verticali, entro la distanza indicata.
+- **Calibra 2 punti** (`P2D_CALIBRA`): porta il disegno in scala indicando due
+  punti e la loro distanza reale in metri. Scala tutte le entità scelte oppure,
+  se una non si può scalare, non modifica niente.
+
+### Da sapere
+- La distanza proposta da «Chiudi angoli» (0,15) è pensata per i disegni in metri.
+  Raster2DXF Metrico lavora sempre in metri; «Importa disegno» usa i millimetri
+  quando non trova la scala, o se l'ha imparato da un tuo disegno: in quel caso
+  indica la distanza in millimetri (per esempio 10, il massimo).
 
 ## [0.5.1] - 2026-12-28
 

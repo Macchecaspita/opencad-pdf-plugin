@@ -115,6 +115,43 @@ scansione o foto) in linee, quote e retini sui loro layer:
   corretto; **Dimentica** (`P2D_DIMENTICA`) cancella quanto imparato;
 - **Scala** (`P2D_SCALA 50`, oppure `AUTO` per ricavarla dalle quote).
 
+### Raster2DXF Metrico
+
+**Raster2DXF Metrico** (`P2D_R2D`) è un secondo modo di importare, pensato per le
+scansioni: il risultato è sempre **in metri** (1 unità = 1 m). Accetta PDF, PNG, JPG,
+BMP, TIFF, WebP e GIF. Dopo la scelta del file, una finestra chiede foglio, modalità,
+unità del disegno di partenza, stile delle quote (`HAWKE` o `METRICO_M`) e cosa
+inserire; di solito vanno bene i valori proposti.
+
+- **Scala**: viene ricavata dalle quote lette sul disegno. Se non bastano, usa la scala
+  1:N indicata nella finestra o scritta sul foglio, quando conosce i DPI o il formato
+  della carta. Se manca tutto, mette una scala provvisoria (100 pixel = 1 m) e lo scrive
+  nella riga di comando: usa allora **Calibra 2 punti**.
+- **Layer**: `MURI`, `SCALE`, `FINESTRE`, `PORTE`, `QUOTE` e `TESTI`. La divisione tra
+  muri, scale, finestre e porte vale per scansioni e foto; le linee prese direttamente da
+  un PDF vettoriale vanno tutte su `MURI`.
+- **Quote e testi**: le quote lette diventano quote del CAD e le linee di quota disegnate
+  non vengono ricopiate; le altre scritte diventano testi.
+
+Alla fine la riga di comando riporta le dimensioni trovate, da dove viene la scala e
+l'errore rispetto alle quote lette. Il riconoscimento può sbagliare: controlla sempre
+qualche misura.
+
+Per rifinire il disegno:
+
+- **Fillet R=0** (`P2D_FILLET`): clic su due linee, che vengono prolungate o accorciate
+  fino a incontrarsi in uno spigolo vivo. Se ne hai già selezionate due, agisce subito;
+- **Chiudi angoli** (`P2D_AUTOFILLET`): chiude gli angoli a L e a T tra linee orizzontali
+  e verticali distanti al massimo quanto indichi. Lavora sulle linee selezionate, su quelle
+  del layer `MURI` se non selezioni niente, oppure su tutte. La distanza è in unità del
+  disegno: il valore proposto, 0,15, va bene per i disegni in metri;
+- **Calibra 2 punti** (`P2D_CALIBRA`): seleziona il disegno, clicca due punti e scrivi la
+  loro distanza reale in metri. Senza selezione lavora sull'ultima importazione Raster2DXF
+  di quel disegno. Se tra le entità ce n'è una che non si può scalare (solidi, regioni,
+  layer bloccati) non modifica niente e lo dice.
+
+### Motore e modello
+
 Il motore è quello di [opencad-plan2dxf](https://github.com/Macchecaspita/opencad-plan2dxf),
 che si usa anche nel browser e da riga di comando. Se hai il plugin Plan2DXF separato,
 avvia una volta il CAD con questa versione, così ne riprende il profilo, poi disinstallalo.
