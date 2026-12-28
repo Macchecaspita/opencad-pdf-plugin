@@ -12,6 +12,15 @@ del rilascio.
 
 ## [Non rilasciato]
 
+### Corretto
+- **Calibra 2 punti** (`P2D_CALIBRA`) scala tutti i tipi di entità che può
+  modificare: anche archi, retini, blocchi, testi multilinea, spline e ogni tipo
+  di quota, che prima restavano della misura vecchia.
+- Se un'entità non si può scalare (solidi, regioni, layer bloccati) Calibra non
+  modifica niente e lo dice, invece di scalare solo una parte del disegno.
+- Senza selezione Calibra lavora solo sull'ultima importazione Raster2DXF di
+  quel disegno, e non più su tutto ciò che sta sui layer MURI, QUOTE, TESTI ecc.
+
 ## [0.5.1] - 2026-12-28
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108): con le versioni

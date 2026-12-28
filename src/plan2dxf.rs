@@ -16,6 +16,7 @@ use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand, LayerConfig
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
 
 use codec::entities::{BoundaryEdge, BoundaryPath, BoundaryPathFlags, Dimension, DimensionLinear, Hatch, Line, PolylineEdge, Text};
+use codec::types::Transform;
 use codec::{Color, EntityType, Handle, LineWeight, Vector2, Vector3};
 use plan2dxf_core::model::{lineweight, BLACK};
 use plan2dxf_core::{convert, Layer, Options, Rgb};
@@ -32,9 +33,10 @@ struct PendingR2d {
 static PENDING_R2D: Mutex<Option<PendingR2d>> = Mutex::new(None);
 static PENDING_FILLET: Mutex<Option<(Handle, Handle)>> = Mutex::new(None);
 static PENDING_AUTOFILLET: Mutex<Option<(f64, bool)>> = Mutex::new(None);
-static PENDING_CALIBRA_PTS: Mutex<Option<([f64; 3], [f64; 3])>> = Mutex::new(None);
-static PENDING_CALIBRA_APPLY: Mutex<Option<([f64; 3], [f64; 3], f64)>> = Mutex::new(None);
-static LAST_R2D_HANDLES: Mutex<Vec<Handle>> = Mutex::new(Vec::new());
+static PENDING_CALIBRA_PTS: Mutex<Option<CalibraJob>> = Mutex::new(None);
+static PENDING_CALIBRA_APPLY: Mutex<Option<(CalibraJob, f64)>> = Mutex::new(None);
+/// Tab and entities of the last Raster2DXF import.
+static LAST_R2D_HANDLES: Mutex<Option<(usize, Vec<Handle>)>> = Mutex::new(None);
 
 /// Scale of the drawings to import (100 = 1:100); `None`: found from the
 /// dimension values. The result is in real millimetres.
@@ -116,13 +118,13 @@ pub fn handle(host: &mut dyn HostApi, cmd: &str) -> bool {
         }
         "P2D_CALIBRA" => calibra_start(host),
         "P2D_CALIBRA_DIALOG" => {
-            if let Some((p1, p2)) = PENDING_CALIBRA_PTS.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                host.start_interactive(Box::new(CalibraDistanceDialog { p1, p2 }));
+            if let Some(job) = PENDING_CALIBRA_PTS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                host.start_interactive(Box::new(CalibraDistanceDialog { job }));
             }
         }
         "P2D_CALIBRA_APPLY" => {
-            if let Some((p1, p2, real_m)) = PENDING_CALIBRA_APPLY.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                calibra_apply(host, p1, p2, real_m);
+            if let Some((job, real_m)) = PENDING_CALIBRA_APPLY.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                calibra_apply(host, job, real_m);
             }
         }
         _ => return false,
@@ -918,7 +920,7 @@ fn r2d_execute(host: &mut dyn HostApi, job: PendingR2d) {
     }
     host.end_undo_group();
     if !all_handles.is_empty() {
-        *LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = all_handles;
+        *LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = Some((host.tab_index(), all_handles));
         host.set_dirty();
     }
 }
@@ -1180,12 +1182,27 @@ fn autofillet_apply(host: &mut dyn HostApi, tol: f64, all_lines: bool) {
 
 // ── P2D_CALIBRA: 2-point metric calibration directly in CAD ──────────────────
 
+const CALIBRA_NOTHING: &str = "P2D_CALIBRA: niente da calibrare. Seleziona prima tutto il disegno da scalare, poi rilancia il comando.";
+
+/// The two measured points and the entities to scale.
+struct CalibraJob {
+    p1: [f64; 3],
+    p2: [f64; 3],
+    handles: Vec<Handle>,
+}
+
 fn calibra_start(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(Calibra2PtTool { p1: None }));
+    let handles = calibra_targets(host);
+    if handles.is_empty() {
+        host.push_error(CALIBRA_NOTHING);
+        return;
+    }
+    host.start_interactive(Box::new(Calibra2PtTool { p1: None, handles }));
 }
 
 struct Calibra2PtTool {
     p1: Option<[f64; 3]>,
+    handles: Vec<Handle>,
 }
 
 impl InteractiveCommand for Calibra2PtTool {
@@ -1207,7 +1224,7 @@ impl InteractiveCommand for Calibra2PtTool {
                 if d < 1e-6 {
                     return CommandStep::NeedPoint;
                 }
-                *PENDING_CALIBRA_PTS.lock().unwrap_or_else(|e| e.into_inner()) = Some((p1, pt));
+                *PENDING_CALIBRA_PTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(CalibraJob { p1, p2: pt, handles: std::mem::take(&mut self.handles) });
                 CommandStep::Dispatch("P2D_CALIBRA_DIALOG".into())
             }
         }
@@ -1220,8 +1237,7 @@ impl InteractiveCommand for Calibra2PtTool {
 }
 
 struct CalibraDistanceDialog {
-    p1: [f64; 3],
-    p2: [f64; 3],
+    job: CalibraJob,
 }
 
 impl InteractiveCommand for CalibraDistanceDialog {
@@ -1234,12 +1250,14 @@ impl InteractiveCommand for CalibraDistanceDialog {
     }
 
     fn modal_dialog(&self) -> Option<DialogDef> {
-        let cur = (self.p2[0] - self.p1[0]).hypot(self.p2[1] - self.p1[1]);
+        let CalibraJob { p1, p2, handles } = &self.job;
+        let cur = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+        let count = handles.len();
         Some(
             DialogDef::new("Calibra scala metrica (2 punti)")
                 .with_control(DialogControl::InfoText {
                     text: format!(
-                        "Distanza misurata tra i due punti: {cur:.4} unità CAD.\nInserisci la distanza reale in metri: le entità selezionate (o l'ultimo disegno Raster2DXF importato) verranno scalate con precisione."
+                        "Distanza misurata tra i due punti: {cur:.4} unità CAD.\nInserisci la distanza reale in metri: verranno scalate {count} entità, e 1 unità CAD sarà 1 metro."
                     ),
                     align_h: None,
                 })
@@ -1265,101 +1283,91 @@ impl InteractiveCommand for CalibraDistanceDialog {
             Some(DialogValue::Number(v)) if *v > 0.0 => *v,
             _ => return CommandStep::Cancel,
         };
-        *PENDING_CALIBRA_APPLY.lock().unwrap_or_else(|e| e.into_inner()) = Some((self.p1, self.p2, real_m));
+        *PENDING_CALIBRA_APPLY.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+            CalibraJob { p1: self.job.p1, p2: self.job.p2, handles: std::mem::take(&mut self.job.handles) },
+            real_m,
+        ));
         CommandStep::Dispatch("P2D_CALIBRA_APPLY".into())
     }
 }
 
-fn scale_pt(v: Vector3, origin: [f64; 3], k: f64) -> Vector3 {
-    Vector3::new(
-        origin[0] + (v.x - origin[0]) * k,
-        origin[1] + (v.y - origin[1]) * k,
-        v.z,
+/// What a calibration works on, fixed when the command starts: the selection
+/// may be gone by the time the two points and the distance are given.
+///
+/// The selected entities, or else those of the last Raster2DXF import made in
+/// this drawing. Never the rest of the drawing: whatever happens to sit on a
+/// layer such as MURI may have nothing to do with the import.
+fn calibra_targets(host: &dyn HostApi) -> Vec<Handle> {
+    let selected = host.selection();
+    let handles = if selected.is_empty() {
+        match &*LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) {
+            // Handles mean nothing in another drawing.
+            Some((tab, last)) if *tab == host.tab_index() => last.clone(),
+            _ => Vec::new(),
+        }
+    } else {
+        selected
+    };
+    let mut seen = std::collections::HashSet::new();
+    handles
+        .into_iter()
+        .filter(|&h| host.document().get_entity(h).is_some() && seen.insert(h))
+        .collect()
+}
+
+/// Whether a plugin can scale `e` completely. The others either carry no
+/// geometry the plugin can read, or are solids, whose shape belongs to the CAD.
+fn can_calibrate(e: &EntityType) -> bool {
+    !matches!(
+        e,
+        EntityType::Unknown(_)
+            | EntityType::Extended(_)
+            | EntityType::Viewport(_)
+            | EntityType::Block(_)
+            | EntityType::BlockEnd(_)
+            | EntityType::Seqend(_)
+            | EntityType::AttributeEntity(_)
+            | EntityType::Solid3D(_)
+            | EntityType::Region(_)
+            | EntityType::Body(_)
+            | EntityType::Surface(_)
     )
 }
 
-fn calibra_apply(host: &mut dyn HostApi, p1: [f64; 3], p2: [f64; 3], real_m: f64) {
+fn calibra_apply(host: &mut dyn HostApi, job: CalibraJob, real_m: f64) {
+    let CalibraJob { p1, p2, handles } = job;
     let cur = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
-    if cur < 1e-6 || real_m <= 0.0 {
+    let k = real_m / cur;
+    if cur < 1e-6 || real_m <= 0.0 || !k.is_finite() {
         host.push_error("P2D_CALIBRA: distanza non valida.");
         return;
     }
-    let k = real_m / cur;
 
-    let mut handles: Vec<Handle> = host.selection().to_vec();
-    if handles.is_empty() {
-        let last = LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        handles = last
-            .into_iter()
-            .filter(|&h| host.document().get_entity(h).is_some())
-            .collect();
+    let mut entities: Vec<EntityType> = handles.iter().filter_map(|&h| host.document().get_entity(h).cloned()).collect();
+    if entities.is_empty() {
+        host.push_error(CALIBRA_NOTHING);
+        return;
     }
-    if handles.is_empty() {
-        // Fallback: all entities on standard Raster2DXF layers
-        handles = host
-            .document()
-            .entities()
-            .filter(|e| {
-                matches!(
-                    e.common().layer.as_str(),
-                    "MURI" | "SCALE" | "FINESTRE" | "PORTE" | "QUOTE" | "TESTI"
-                )
-            })
-            .map(|e| e.common().handle)
-            .collect();
-    }
-    if handles.is_empty() {
-        host.push_error("P2D_CALIBRA: nessuna entità da calibrare (seleziona il disegno prima di lanciare il comando).");
+    // Part of a drawing scaled and part not is worse than no scaling at all.
+    let refused = entities.iter().filter(|e| !can_calibrate(e)).count();
+    if refused > 0 {
+        host.push_error(&format!(
+            "P2D_CALIBRA: {refused} entità su {} (solidi, regioni, finestre o oggetti speciali) non si possono calibrare: non è stato modificato niente. Toglile dalla selezione, oppure usa il comando SCALA del CAD con fattore {k:.6}.",
+            entities.len()
+        ));
         return;
     }
 
-    host.begin_undo_group("Calibra 2 punti");
-    let mut count = 0usize;
-    for h in handles {
-        let Some(ent) = host.document().get_entity(h).cloned() else { continue };
-        let updated = match ent {
-            EntityType::Line(mut l) => {
-                l.start = scale_pt(l.start, p1, k);
-                l.end = scale_pt(l.end, p1, k);
-                EntityType::Line(l)
-            }
-            EntityType::Circle(mut c) => {
-                c.center = scale_pt(c.center, p1, k);
-                c.radius *= k;
-                EntityType::Circle(c)
-            }
-            EntityType::Text(mut t) => {
-                t.insertion_point = scale_pt(t.insertion_point, p1, k);
-                if let Some(ap) = t.alignment_point {
-                    t.alignment_point = Some(scale_pt(ap, p1, k));
-                }
-                t.height *= k;
-                EntityType::Text(t)
-            }
-            EntityType::LwPolyline(mut p) => {
-                for v in &mut p.vertices {
-                    v.location.x = p1[0] + (v.location.x - p1[0]) * k;
-                    v.location.y = p1[1] + (v.location.y - p1[1]) * k;
-                }
-                EntityType::LwPolyline(p)
-            }
-            EntityType::Dimension(mut d) => {
-                if let Dimension::Linear(ref mut dl) = *d {
-                    dl.first_point = scale_pt(dl.first_point, p1, k);
-                    dl.second_point = scale_pt(dl.second_point, p1, k);
-                    dl.definition_point = scale_pt(dl.definition_point, p1, k);
-                    dl.base.definition_point = scale_pt(dl.base.definition_point, p1, k);
-                    dl.refresh_measurement();
-                }
-                EntityType::Dimension(d)
-            }
-            other => other,
-        };
-        if host.update_entity(updated) {
-            count += 1;
-        }
+    let scale = Transform::from_scaling_with_origin(Vector3::new(k, k, k), Vector3::new(p1[0], p1[1], p1[2]));
+    for e in &mut entities {
+        e.apply_transform(&scale);
     }
-    host.end_undo_group();
+    let count = entities.len();
+    // One undo step, and all or nothing: an entity on a locked layer stops it.
+    if let Err(e) = host.update_entities_transaction("Calibra 2 punti", entities) {
+        host.push_error(&format!("P2D_CALIBRA: non è stato modificato niente ({e}). Controlla che i layer non siano bloccati."));
+        return;
+    }
     host.set_dirty();
     host.push_info(&format!(
         "P2D_CALIBRA: calibrate {count} entità (fattore {k:.6}, distanza {cur:.4} → {real_m:.3} m)."
@@ -1502,5 +1510,233 @@ mod tests {
                 assert!(command.starts_with("P2D_"), "{command}");
             }
         }
+    }
+
+    /// A drawing in memory, with the calls the calibration makes.
+    #[derive(Default)]
+    struct FakeHost {
+        doc: codec::Document,
+        tab: usize,
+        selection: Vec<Handle>,
+        locked: bool,
+        undo_steps: usize,
+        errors: Vec<String>,
+        infos: Vec<String>,
+        started: usize,
+    }
+
+    impl HostApi for FakeHost {
+        fn tab_index(&self) -> usize {
+            self.tab
+        }
+        fn document(&self) -> &codec::Document {
+            &self.doc
+        }
+        fn document_mut(&mut self) -> &mut codec::Document {
+            &mut self.doc
+        }
+        fn document_reader(&self) -> Box<dyn ocs_plugin_api::host::DocumentReader + '_> {
+            unimplemented!()
+        }
+        fn add_entity(&mut self, entity: EntityType) -> Handle {
+            self.doc.add_entity(entity).unwrap()
+        }
+        fn bump_geometry(&mut self) {}
+        fn read_record(&self, _: Handle, _: &str) -> Option<&ocs_plugin_api::host::ExtendedDataRecord> {
+            None
+        }
+        fn write_record(&mut self, _: Handle, _: ocs_plugin_api::host::ExtendedDataRecord) -> bool {
+            false
+        }
+        fn remove_record(&mut self, _: Handle, _: &str) -> bool {
+            false
+        }
+        fn push_undo(&mut self, _: &str) {}
+        fn set_dirty(&mut self) {}
+        fn push_info(&mut self, msg: &str) {
+            self.infos.push(msg.to_string());
+        }
+        fn push_output(&mut self, _: &str) {}
+        fn push_error(&mut self, msg: &str) {
+            self.errors.push(msg.to_string());
+        }
+        fn start_interactive(&mut self, _: Box<dyn InteractiveCommand>) {
+            self.started += 1;
+        }
+        fn plugin_state_any(&self, _: &str) -> Option<&(dyn std::any::Any + Send + Sync)> {
+            None
+        }
+        fn plugin_state_any_mut(&mut self, _: &str) -> Option<&mut (dyn std::any::Any + Send + Sync)> {
+            None
+        }
+        fn ensure_plugin_state_any(
+            &mut self,
+            _: &'static str,
+            _: &mut dyn FnMut() -> Box<dyn std::any::Any + Send + Sync>,
+        ) -> Option<&mut (dyn std::any::Any + Send + Sync)> {
+            None
+        }
+        fn selection(&self) -> Vec<Handle> {
+            self.selection.clone()
+        }
+        fn update_entities_transaction(&mut self, _: &str, entities: Vec<EntityType>) -> Result<(), String> {
+            if self.locked {
+                return Err("entity is on a locked layer".to_string());
+            }
+            for e in entities {
+                // The rules the CAD checks before it accepts a change.
+                let handle = e.common().handle;
+                let old = self.doc.get_entity(handle).unwrap();
+                ocs_plugin_api::entity_coverage::validate_entity_mutation(old, &e)?;
+                *self.doc.get_entity_mut(handle).unwrap() = e;
+            }
+            self.undo_steps += 1;
+            Ok(())
+        }
+    }
+
+    /// Points (1, 1) and (3, 1), 2 units apart, really 5 m: factor 2.5.
+    fn job(handles: Vec<Handle>) -> CalibraJob {
+        CalibraJob { p1: [1.0, 1.0, 0.0], p2: [3.0, 1.0, 0.0], handles }
+    }
+
+    fn near(a: Vector3, x: f64, y: f64) {
+        assert!((a.x - x).abs() < 1e-9 && (a.y - y).abs() < 1e-9, "{a:?} instead of ({x}, {y})");
+    }
+
+    #[test]
+    fn calibration_scales_every_kind_of_entity() {
+        use codec::entities::{Arc, Insert, LwPolyline, LwVertex, MText};
+        let v = |x: f64, y: f64| Vector3::new(x, y, 0.0);
+        let mut host = FakeHost::default();
+
+        let mut line = Line::new();
+        (line.start, line.end) = (v(1.0, 1.0), v(3.0, 1.0));
+        let mut arc = Arc::new();
+        (arc.center, arc.radius, arc.start_angle, arc.end_angle) = (v(3.0, 3.0), 2.0, 0.0, 1.0);
+        let mut mtext = MText::new();
+        (mtext.insertion_point, mtext.height, mtext.rectangle_width) = (v(2.0, 1.0), 0.2, 4.0);
+        let mut poly = LwPolyline::new();
+        poly.constant_width = 0.1;
+        for (x, y) in [(1.0, 1.0), (2.0, 3.0)] {
+            poly.vertices.push(LwVertex::with_bulge(Vector2::new(x, y), 0.5));
+        }
+        let insert = Insert::new("PORTA", v(2.0, 2.0)).with_uniform_scale(2.0);
+        let dim = DimensionLinear::new(v(1.0, 1.0), v(3.0, 1.0));
+        let mut hatch = Hatch::new();
+        let mut path = BoundaryPath::with_flags(BoundaryPathFlags::from_bits(2));
+        let corners = [[1.0, 1.0], [2.0, 1.0], [2.0, 2.0]];
+        path.edges.push(BoundaryEdge::Polyline(PolylineEdge::new(
+            corners.iter().map(|c| Vector2::new(c[0], c[1])).collect(),
+            true,
+        )));
+        hatch.paths.push(path);
+
+        let handles: Vec<Handle> = [
+            EntityType::Line(line),
+            EntityType::Arc(arc),
+            EntityType::MText(Box::new(mtext)),
+            EntityType::LwPolyline(poly),
+            EntityType::Insert(insert),
+            EntityType::Dimension(Box::new(Dimension::Linear(dim))),
+            EntityType::Hatch(Box::new(hatch)),
+        ]
+        .into_iter()
+        .map(|e| host.add_entity(e))
+        .collect();
+
+        calibra_apply(&mut host, job(handles.clone()), 5.0);
+        assert!(host.errors.is_empty(), "{:?}", host.errors);
+        assert_eq!(host.undo_steps, 1);
+        assert!(host.infos[0].contains("calibrate 7 entità"), "{:?}", host.infos);
+
+        for h in handles {
+            match host.doc.get_entity(h).unwrap() {
+                EntityType::Line(l) => {
+                    near(l.start, 1.0, 1.0);
+                    near(l.end, 6.0, 1.0);
+                }
+                EntityType::Arc(a) => {
+                    near(a.center, 6.0, 6.0);
+                    assert!((a.radius - 5.0).abs() < 1e-9);
+                    assert!((a.end_angle - 1.0).abs() < 1e-9);
+                }
+                EntityType::MText(t) => {
+                    near(t.insertion_point, 3.5, 1.0);
+                    assert!((t.height - 0.5).abs() < 1e-9 && (t.rectangle_width - 10.0).abs() < 1e-9);
+                }
+                EntityType::LwPolyline(p) => {
+                    assert!((p.vertices[1].location.y - 6.0).abs() < 1e-9);
+                    assert!((p.vertices[1].bulge - 0.5).abs() < 1e-9);
+                    assert!((p.constant_width - 0.25).abs() < 1e-9);
+                }
+                EntityType::Insert(i) => {
+                    near(i.insert_point, 3.5, 3.5);
+                    assert!((i.x_scale() - 5.0).abs() < 1e-9 && (i.y_scale() - 5.0).abs() < 1e-9);
+                }
+                EntityType::Dimension(d) => {
+                    let Dimension::Linear(d) = &**d else { panic!("not linear") };
+                    near(d.second_point, 6.0, 1.0);
+                    assert!((d.base.actual_measurement - 5.0).abs() < 1e-9);
+                }
+                EntityType::Hatch(h) => {
+                    let BoundaryEdge::Polyline(p) = &h.paths[0].edges[0] else { panic!("not a polyline") };
+                    assert!((p.vertices[2].x - 3.5).abs() < 1e-9 && (p.vertices[2].y - 3.5).abs() < 1e-9);
+                }
+                other => panic!("unexpected {}", other.as_entity().entity_type()),
+            }
+        }
+    }
+
+    #[test]
+    fn calibration_is_all_or_nothing() {
+        let mut line = Line::new();
+        line.end = Vector3::new(2.0, 0.0, 0.0);
+
+        // One entity that cannot be scaled: the line stays as it was too.
+        let mut host = FakeHost::default();
+        let h = host.add_entity(EntityType::Line(line.clone()));
+        let solid = host.add_entity(EntityType::Solid3D(codec::entities::Solid3D::new()));
+        calibra_apply(&mut host, job(vec![h, solid]), 5.0);
+        assert!(host.errors[0].contains("1 entità su 2"), "{:?}", host.errors);
+
+        // A locked layer: the CAD refuses the whole change.
+        let mut locked = FakeHost { locked: true, ..Default::default() };
+        let h2 = locked.add_entity(EntityType::Line(line));
+        calibra_apply(&mut locked, job(vec![h2]), 5.0);
+        assert_eq!(locked.errors.len(), 1);
+
+        for (host, h) in [(&host, h), (&locked, h2)] {
+            let Some(EntityType::Line(l)) = host.doc.get_entity(h) else { panic!("no line") };
+            near(l.end, 2.0, 0.0);
+            assert!(host.infos.is_empty() && host.undo_steps == 0);
+        }
+    }
+
+    #[test]
+    fn calibration_never_takes_the_rest_of_the_drawing() {
+        let mut host = FakeHost::default();
+        let mut wall = Line::new();
+        wall.common.layer = "MURI".to_string();
+        let old_wall = host.add_entity(EntityType::Line(wall.clone()));
+        let imported = host.add_entity(EntityType::Line(wall));
+
+        // Nothing selected and nothing imported: it says so and does not start.
+        *LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        calibra_start(&mut host);
+        assert_eq!((host.started, host.errors.len()), (0, 1));
+
+        // The last import, only in its own drawing.
+        *LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = Some((0, vec![imported]));
+        assert_eq!(calibra_targets(&host), vec![imported]);
+        calibra_start(&mut host);
+        assert_eq!(host.started, 1);
+        host.tab = 1;
+        assert!(calibra_targets(&host).is_empty());
+
+        // The selection comes first.
+        host.selection = vec![old_wall];
+        assert_eq!(calibra_targets(&host), vec![old_wall]);
+        *LAST_R2D_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
