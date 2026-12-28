@@ -823,35 +823,7 @@ fn merge_same_line_texts(texts: Vec<DetectedText>) -> Vec<DetectedText> {
         if items.len() < 2 {
             return items;
         }
-        // Sort in reading order:
-        // Horizontal: top-to-bottom bands, left-to-right.
-        // Vertical (90° CCW, reading bottom-to-top): left-to-right columns, bottom-to-top (-y1).
-        if !upright {
-            items.sort_by(|a, b| {
-                let (ax0, ay0, _, ay1) = box_aabb(&a.bbox);
-                let (bx0, by0, _, by1) = box_aabb(&b.bbox);
-                let ah = (ay1 - ay0).max(6.0);
-                let bh = (by1 - by0).max(6.0);
-                if (a.cy - b.cy).abs() <= ah.max(bh) * 0.45 {
-                    ax0.total_cmp(&bx0)
-                } else {
-                    a.cy.total_cmp(&b.cy)
-                }
-            });
-        } else {
-            items.sort_by(|a, b| {
-                let (ax0, _, ax1, ay1) = box_aabb(&a.bbox);
-                let (bx0, _, bx1, by1) = box_aabb(&b.bbox);
-                let aw = (ax1 - ax0).max(6.0);
-                let bw = (bx1 - bx0).max(6.0);
-                if (a.cx - b.cx).abs() <= aw.max(bw) * 0.45 {
-                    by1.total_cmp(&ay1) // bottom-to-top
-                } else {
-                    a.cx.total_cmp(&b.cx)
-                }
-            });
-        }
-
+        sort_reading_order(&mut items, upright);
         let mut merged: Vec<DetectedText> = Vec::new();
         for cand in items {
             let mut attached = false;
@@ -923,6 +895,42 @@ fn merge_same_line_texts(texts: Vec<DetectedText>) -> Vec<DetectedText> {
     out
 }
 
+/// Reading order. Horizontal texts: rows from the top, each from the left.
+/// Upright ones (read upwards): columns from the left, each from the bottom.
+fn sort_reading_order(items: &mut Vec<DetectedText>, upright: bool) {
+    let across = |t: &DetectedText| if upright { t.cx } else { t.cy };
+    let size = |t: &DetectedText| {
+        let (x0, y0, x1, y1) = box_aabb(&t.bbox);
+        (if upright { x1 - x0 } else { y1 - y0 }).max(6.0)
+    };
+    items.sort_by(|a, b| across(a).total_cmp(&across(b)));
+    // Rows first, then the order inside each: comparing two texts at a time
+    // "on the same row, more or less" is not an order (a~b, b~c, a<c).
+    let mut rows: Vec<Vec<DetectedText>> = Vec::new();
+    let (mut mean, mut height) = (0.0, 0.0f64);
+    for t in items.drain(..) {
+        let (pos, h) = (across(&t), size(&t));
+        match rows.last_mut() {
+            Some(row) if pos - mean <= height.max(h) * 0.45 => {
+                mean += (pos - mean) / (row.len() + 1) as f64;
+                height = height.max(h);
+                row.push(t);
+            }
+            _ => {
+                (mean, height) = (pos, h);
+                rows.push(vec![t]);
+            }
+        }
+    }
+    for mut row in rows {
+        row.sort_by(|a, b| {
+            let (ax0, _, _, ay1) = box_aabb(&a.bbox);
+            let (bx0, _, _, by1) = box_aabb(&b.bbox);
+            if upright { by1.total_cmp(&ay1) } else { ax0.total_cmp(&bx0) }
+        });
+        items.extend(row);
+    }
+}
 fn box_aabb(b: &[[f64; 2]; 4]) -> (f64, f64, f64, f64) {
     let mut x0 = f64::MAX;
     let mut y0 = f64::MAX;
@@ -955,6 +963,7 @@ fn overlap_metrics(b1: &[[f64; 2]; 4], b2: &[[f64; 2]; 4]) -> (f64, f64) {
 pub fn detect_texts(
     gray: &GrayImage,
     pdf_texts: &[DetectedText],
+    scanned: bool,
     reader: Option<&plan2dxf_core::ocr::Reader>,
 ) -> Vec<DetectedText> {
     let mut collected: Vec<DetectedText> = Vec::new();
@@ -964,7 +973,8 @@ pub fn detect_texts(
         collected.push(tc);
     }
 
-    let run_ocr = pdf_texts.len() < 2;
+    // A scan can have a few real texts around it: the rest is still to be read.
+    let run_ocr = scanned || pdf_texts.len() < 2;
     if run_ocr {
         if let Some(ocr) = reader {
             let norm = normalize_scan_gray(gray);
@@ -1005,6 +1015,12 @@ pub fn detect_texts(
                         continue;
                     }
                     let (x0, y0, x1, y1) = (bx.x0 as f64, bx.y0 as f64, bx.x1 as f64, bx.y1 as f64);
+                    let (mx, my) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+                    if pdf_texts.iter().any(|t| {
+                        (mx - t.cx).abs() <= t.width_px * 0.5 + 4.0 && (my - t.cy).abs() <= t.height_px * 0.5 + 4.0
+                    }) {
+                        continue;
+                    }
                     let bw = (x1 - x0).max(1.0);
                     let bh = (y1 - y0).max(1.0);
                     // Trust `bx.upright` directly so narrow horizontal digits (`1`) stay at 0°!
@@ -1095,4 +1111,48 @@ pub fn detect_texts(
     }
 
     deduped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(x: f64, y: f64, h: f64) -> DetectedText {
+        DetectedText {
+            id: String::new(),
+            raw_text: "muro".to_string(),
+            bbox: [[x, y - h / 2.0], [x + 30.0, y - h / 2.0], [x + 30.0, y + h / 2.0], [x, y + h / 2.0]],
+            cx: x + 15.0,
+            cy: y,
+            width_px: 30.0,
+            height_px: h,
+            angle_deg: 0.0,
+            confidence: 0.9,
+            source: "ocr".to_string(),
+            is_dimension: false,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn many_crooked_words_are_sorted_without_errors() {
+        // Words of many sizes on rows that run into one another.
+        let mut seed = 7u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        for _ in 0..200 {
+            let mut words: Vec<_> = (0..120).map(|_| word(next(2000), next(300), 6.0 + next(40))).collect();
+            sort_reading_order(&mut words, false);
+            assert_eq!(words.len(), 120);
+        }
+    }
+
+    #[test]
+    fn a_slightly_tilted_row_reads_from_left_to_right() {
+        let mut words = vec![word(200.0, 98.0, 20.0), word(0.0, 104.0, 20.0), word(100.0, 101.0, 20.0), word(50.0, 160.0, 20.0)];
+        sort_reading_order(&mut words, false);
+        assert_eq!(words.iter().map(|w| w.cx as i32).collect::<Vec<_>>(), [15, 115, 215, 65]);
+    }
 }

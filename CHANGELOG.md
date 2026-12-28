@@ -23,6 +23,13 @@ del rilascio.
 - **Raster2DXF Metrico**: i muri obliqui non escono più spezzettati. Ogni linea inclinata
   viene seguita sull'inchiostro fino ai suoi angoli e diventa una linea sola, e le
   finestre in quei muri sono riconosciute anche se il vetro non è al centro.
+- **Raster2DXF Metrico**: le planimetrie catastali in PDF, cioè una scansione dentro una
+  cornice disegnata, vengono lette anche in modalità Auto. Prima usciva solo la cornice.
+- **Raster2DXF Metrico**: se sul bordo del foglio c'è la barra «10 metri», la scala si
+  prende da lì. È giusta anche quando il Catasto stampa il modulo rimpicciolito.
+- **Raster2DXF Metrico**: i testi dei PDF non sono più spostati verso sinistra.
+- **Raster2DXF Metrico**: l'importazione non si interrompe più con un errore sui fogli
+  con molte scritte storte o di grandezze diverse.
 
 ## [0.6.0] - 2026-12-28
 

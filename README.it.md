@@ -123,7 +123,9 @@ BMP, TIFF, WebP e GIF. Dopo la scelta del file, una finestra chiede foglio, moda
 unità del disegno di partenza, stile delle quote (`HAWKE` o `METRICO_M`) e cosa
 inserire; di solito vanno bene i valori proposti.
 
-- **Scala**: viene ricavata dalle quote lette sul disegno. Se non bastano, usa la scala
+- **Planimetrie catastali in PDF**: la scansione dentro la cornice viene letta come una
+  scansione, e la scala viene presa dalla barra «10 metri» stampata sul bordo.
+- **Scala**: negli altri casi viene ricavata dalle quote lette sul disegno. Se non bastano, usa la scala
   1:N indicata nella finestra o scritta sul foglio, quando conosce i DPI o il formato
   della carta. Se manca tutto, mette una scala provvisoria (100 pixel = 1 m) e lo scrive
   nella riga di comando: usa allora **Calibra 2 punti**.

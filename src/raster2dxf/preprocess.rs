@@ -80,9 +80,9 @@ fn extract_pdf_vectors_and_texts(
     render_dpi: f64,
     render_w: usize,
     render_h: usize,
-) -> (Vec<VectorSegment>, Vec<DetectedText>) {
+) -> (Vec<VectorSegment>, Vec<DetectedText>, bool) {
     let Ok(raw) = plan2dxf_core::pdf::read_page(data, page_1based) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), false);
     };
     // `plan2dxf_core::pdf::Raw` coordinates are in mm on paper (y-up, origin at
     // page bottom-left). Convert mm -> pixels at `render_dpi`.
@@ -174,13 +174,15 @@ fn extract_pdf_vectors_and_texts(
         if cleaned.is_empty() {
             continue;
         }
-        let cx = t.at[0] * px_per_mm;
-        let cy = page_h_px - t.at[1] * px_per_mm;
         let h_px = (t.height * px_per_mm).max(6.0);
         let w_px = (h_px * 0.6 * cleaned.chars().count().max(1) as f64).max(h_px);
         let ang = t.angle.rem_euclid(180.0);
         let is_vert = (45.0..=135.0).contains(&ang);
         let (bw, bh) = if is_vert { (h_px, w_px) } else { (w_px, h_px) };
+        // `at` is where the writing starts, on its baseline: go to its middle.
+        let (sin, cos) = t.angle.to_radians().sin_cos();
+        let cx = t.at[0] * px_per_mm + cos * w_px * 0.5 - sin * h_px * 0.5;
+        let cy = page_h_px - t.at[1] * px_per_mm - sin * w_px * 0.5 - cos * h_px * 0.5;
         let x0 = cx - bw * 0.5;
         let x1 = cx + bw * 0.5;
         let y0 = cy - bh * 0.5;
@@ -202,7 +204,40 @@ fn extract_pdf_vectors_and_texts(
         });
     }
 
-    (segments, texts)
+    let scan = is_scan_page(&raw, segments.len());
+    (segments, texts, scan)
+}
+
+/// Whether the drawing of the page is a picture, with at most a border drawn
+/// around it: the land registry sends its old plans this way.
+fn is_scan_page(raw: &plan2dxf_core::pdf::Raw, lines: usize) -> bool {
+    /// More lines than this are a drawing, whatever picture is under it.
+    const MAX_BORDER_LINES: usize = 150;
+    let large = match &raw.scan {
+        Some((g, dpi)) => {
+            let mm = 25.4 / dpi.max(1.0);
+            (g.w as f64 * mm) * (g.h as f64 * mm) >= 0.25 * raw.size[0] * raw.size[1]
+        }
+        // A picture that cannot be measured.
+        None => raw.scan_error.is_some(),
+    };
+    large && lines < MAX_BORDER_LINES
+}
+
+/// Turns the texts as `rotate_gray_white_bg` turns the page.
+fn rotate_texts(texts: &mut [DetectedText], w: usize, h: usize, angle_deg: f64) {
+    let (cx, cy) = ((w as f64 - 1.0) * 0.5, (h as f64 - 1.0) * 0.5);
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    for t in texts {
+        let (dx, dy) = (t.cx - cx, t.cy - cy);
+        let (mx, my) = (dx * cos + dy * sin + cx - t.cx, dy * cos - dx * sin + cy - t.cy);
+        t.cx += mx;
+        t.cy += my;
+        for p in &mut t.bbox {
+            p[0] += mx;
+            p[1] += my;
+        }
+    }
 }
 
 /// Load a PDF page (0-based `page_index`) or raster image (PNG, JPG, BMP, TIFF, WebP, GIF).
@@ -230,15 +265,16 @@ pub fn load_file_bytes(
         let rendered = crate::render::render_page(data, idx, target_dpi)?;
 
         let mut gray = rgba_to_gray(rendered.w as usize, rendered.h as usize, &rendered.rgba);
-        let (pdf_segments, pdf_texts) =
+        let (pdf_segments, mut pdf_texts, is_scan) =
             extract_pdf_vectors_and_texts(data, idx + 1, rendered.dpi, gray.w, gray.h);
 
-        let is_vector = pdf_segments.len() >= 4;
+        let is_vector = pdf_segments.len() >= 4 && !is_scan;
         let mut deskew_angle = 0.0;
         if !is_vector && deskew {
             deskew_angle = estimate_deskew_angle(&gray, 7.0);
             if deskew_angle.abs() > 0.05 {
                 gray = rotate_gray_white_bg(&gray, deskew_angle);
+                rotate_texts(&mut pdf_texts, gray.w, gray.h, deskew_angle);
             }
         }
 

@@ -97,7 +97,9 @@ and GIF files. Once the file is chosen, a dialog asks for the sheet, the mode, t
 of the source drawing, the dimension style (`HAWKE` or `METRICO_M`) and what to insert;
 the proposed values usually do.
 
-- **Scale**: found from the dimensions read on the drawing. If they are not enough, it
+- **Italian land registry plans in PDF**: the scan inside the drawn border is read as a
+  scan, and the scale comes from the "10 metri" bar printed on the border.
+- **Scale**: otherwise found from the dimensions read on the drawing. If they are not enough, it
   uses the 1:N scale given in the dialog or written on the sheet, when it knows the DPI or
   the paper size. With none of these it sets a provisional scale (100 pixels = 1 m) and
   says so on the command line: use **Calibra 2 punti** then.

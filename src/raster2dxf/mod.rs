@@ -356,7 +356,7 @@ pub fn process_bytes(
     let doc = preprocess::load_file_bytes(bytes, filename, page_index, opts.deskew)?;
 
     let mut warnings = Vec::new();
-    let mut texts = ocr_text::detect_texts(&doc.gray, &doc.pdf_texts, reader);
+    let mut texts = ocr_text::detect_texts(&doc.gray, &doc.pdf_texts, doc.file_type == "pdf_raster", reader);
 
     let mut ai_summary = Vec::new();
     if opts.enable_ai_refiner {
@@ -389,6 +389,15 @@ pub fn process_bytes(
     let (mut dimensions, _, _) = ocr_text::extract_dimension_constraints(&texts, opts.solve.unit_mode);
     if dimensions.is_empty() {
         warnings.push("Nessuna quota numerica riconosciuta automaticamente: puoi usare P2D_CALIBRA (2 punti) o indicare una scala.".to_string());
+    }
+
+    // The writing of the scale bar is not a dimension of the drawing.
+    let scale_bar = sheet::scale_bar_m_per_px(&doc.pdf_segments, &doc.pdf_texts);
+    if scale_bar.is_some() {
+        dimensions.retain(|d| !d.raw_text.trim().to_lowercase().ends_with("metri"));
+        for t in texts.iter_mut().filter(|t| t.raw_text.trim().to_lowercase().ends_with("metri")) {
+            t.is_dimension = false;
+        }
     }
 
     let mut layer_counts = BTreeMap::new();
@@ -428,6 +437,27 @@ pub fn process_bytes(
     // ignore 1-2 stray bare header integers (e.g. parcel/protocol numbers) unless there are
     // genuine decimal / explicit-unit architectural dimensions.
     let mut solve_cfg = opts.solve.clone();
+    // The scale bar printed on the border of the sheet is true even when the
+    // sheet was shrunk to fit the paper, unlike a written "1:200".
+    if solve_cfg.manual_scale_m_per_px.is_none() && opts.known_scale_denom.is_none() {
+        if let Some(scale) = scale_bar {
+            solve_cfg.manual_scale_m_per_px = Some(scale);
+            ai_summary.push(format!("Scala presa dalla barra metrica del foglio ({scale:.5} m/px)"));
+            // Numbers that say otherwise are not dimensions of this drawing.
+            for d in &mut dimensions {
+                let drawn = d
+                    .segment_id
+                    .as_ref()
+                    .and_then(|id| segments.iter().find(|s| &s.id == id))
+                    .map(|s| s.length_px)
+                    .or_else(|| d.p1.zip(d.p2).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])))
+                    .map(|px| px * scale);
+                if !drawn.is_some_and(|m| (m - d.value_meters).abs() <= d.value_meters * 0.1) {
+                    d.enabled = false;
+                }
+            }
+        }
+    }
     let (detected_scale, detected_paper_mm) = ocr_text::detect_sheet_scale_and_paper(&texts);
     let has_sheet_scale_and_paper = opts.known_scale_denom.or(detected_scale).is_some()
         && (doc.dpi.is_some() || detected_paper_mm.is_some());
@@ -784,5 +814,69 @@ mod tests {
         assert_eq!(out.file_type, "image");
         assert!(out.solve_result.solved_segments.len() >= 4);
         assert!(out.solve_result.width_m > 0.0 && out.solve_result.height_m > 0.0);
+    }
+
+    /// A page of 600 x 600 points: a border with a bar of 100 points marked
+    /// "10 metri" and, if `scan`, a picture of a room in the middle.
+    fn registry_pdf(scan: bool) -> Vec<u8> {
+        let mut px = vec![255u8; 200 * 200];
+        for k in 40..160 {
+            for t in 0..2 {
+                for (x, y) in [(k, 40 + t), (k, 158 + t), (40 + t, k), (158 + t, k)] {
+                    px[y * 200 + x] = 0;
+                }
+            }
+        }
+        let mut content = String::from("1 w 30 30 540 540 re S 565 200 m 575 200 l S 565 300 m 575 300 l S\n");
+        content.push_str("BT /F1 10 Tf 0 -1 1 0 578 268 Tm (10 metri) Tj ET\n");
+        if scan {
+            content.push_str("q 400 0 0 400 100 100 cm /Im1 Do Q\n");
+        }
+        let mut objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        let mut im = format!("<< /Type /XObject /Subtype /Image /Width 200 /Height 200 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n", px.len()).into_bytes();
+        im.extend(&px);
+        im.extend(b"\nendstream");
+        objs.push(im);
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend(format!("{} 0 obj\n", i + 1).bytes());
+            out.extend(o);
+            out.extend(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+        for o in offs {
+            out.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
+        out
+    }
+
+    #[test]
+    fn a_scan_inside_a_drawn_border_is_read_at_the_scale_of_its_bar() {
+        let out = process_bytes(&registry_pdf(true), "scheda.pdf", 0, &PipelineOptions::default(), None).unwrap();
+        assert_eq!((out.file_type.as_str(), out.used_mode), ("pdf_raster", VectorMode::Skeleton));
+        // 100 points are 10 m, so the page of 600 points is 60 m.
+        let page_m = out.solve_result.scale_m_per_px * out.width_px as f64;
+        assert!((page_m - 60.0).abs() < 0.3, "{page_m}");
+        // The room is there (24 m wide) and the border is not among the walls.
+        let walls: Vec<_> = out.solve_result.solved_segments.iter().filter(|s| s.layer == "MURI").collect();
+        assert!(walls.iter().any(|s| (s.length_m - 23.8).abs() < 0.6), "{walls:?}");
+        assert!(walls.iter().all(|s| s.length_m < 30.0), "{walls:?}");
+        assert!(out.layer_counts.get(sheet::LAYER).is_some_and(|&n| n >= 4));
+    }
+
+    #[test]
+    fn a_drawn_page_is_still_read_as_drawn() {
+        let out = process_bytes(&registry_pdf(false), "disegno.pdf", 0, &PipelineOptions::default(), None).unwrap();
+        assert_eq!((out.file_type.as_str(), out.used_mode), ("pdf_vector", VectorMode::PdfVector));
     }
 }

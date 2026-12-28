@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::raster2dxf::{angle_diff_deg, VectorSegment};
+use crate::raster2dxf::{angle_diff_deg, DetectedText, VectorSegment};
 
 pub const LAYER: &str = "CARTIGLIO";
 
@@ -187,6 +187,34 @@ pub fn separate_sheet_frame(
         counts.insert(LAYER.to_string(), moved.len());
     }
     moved.len()
+}
+
+/// Metres per pixel from a scale bar: a text such as "10 metri" halfway
+/// between two ticks of the border.
+pub fn scale_bar_m_per_px(segs: &[VectorSegment], texts: &[DetectedText]) -> Option<f64> {
+    texts.iter().find_map(|t| {
+        let metres: f64 = t.raw_text.trim().to_lowercase().strip_suffix("metri")?.trim().replace(',', ".").parse().ok()?;
+        if !(1.0..=1000.0).contains(&metres) {
+            return None;
+        }
+        let upright = t.angle_deg > 45.0;
+        let axis = if upright { 90.0 } else { 0.0 };
+        // Along the bar, across it.
+        let split = |x: f64, y: f64| if upright { (y, x) } else { (x, y) };
+        let (along, across) = split(t.cx, t.cy);
+        let height = t.width_px.min(t.height_px);
+        let (mut before, mut after) = (f64::MIN, f64::MAX);
+        for s in segs.iter().filter(|s| s.length_px <= 40.0 && angle_diff_deg(s.angle_deg, axis) > 20.0) {
+            let (a, c) = split((s.x1 + s.x2) * 0.5, (s.y1 + s.y2) * 0.5);
+            if (c - across).abs() > height * 3.0 {
+                continue;
+            }
+            if a < along { before = before.max(a) } else { after = after.min(a) }
+        }
+        let bar = after - before;
+        let centred = ((after + before) * 0.5 - along).abs() <= bar * 0.25;
+        (before > f64::MIN && after < f64::MAX && bar >= 20.0 && centred).then(|| metres / bar)
+    })
 }
 
 #[cfg(test)]
