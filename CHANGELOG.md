@@ -12,6 +12,24 @@ del rilascio.
 
 ## [Non rilasciato]
 
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.1.
+
+### Modificato
+
+- **Raster2DXF Metrico**: una sola scala per tutto il disegno. I muri non vengono più
+  spostati per far tornare le quote lette: la pianta conserva la forma della scansione.
+- **Raster2DXF Metrico**: le quote del CAD mostrano il numero scritto sul foglio, anche
+  quando il disegno originale è un po' fuori misura.
+- **Raster2DXF Metrico**: sulle tavole quotate il titolo, le linee di quota esterne e la
+  piega del foglio vanno sul layer `CARTIGLIO`, non più su `MURI`.
+
+### Corretto
+
+- **Raster2DXF Metrico**: la scala viene dalle quote che concordano tra loro, misurate
+  tra le tacche disegnate. Una quota letta male non la cambia più.
+- **Raster2DXF Metrico**: vengono lette anche le quote con un segno in più, come «6.05.»
+  o «$4.12», e le tavole che scrivono 4.20 per i metri e 26 per i centimetri.
+
 ## [0.6.1] - 2026-12-28
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.0.

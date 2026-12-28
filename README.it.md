@@ -125,15 +125,18 @@ inserire; di solito vanno bene i valori proposti.
 
 - **Planimetrie catastali in PDF**: la scansione dentro la cornice viene letta come una
   scansione, e la scala viene presa dalla barra «10 metri» stampata sul bordo.
-- **Scala**: negli altri casi viene ricavata dalle quote lette sul disegno. Se non bastano, usa la scala
+- **Scala**: negli altri casi viene ricavata dalle quote lette sul disegno che
+  concordano tra loro, ed è una sola per tutto il disegno. Se non bastano, usa la scala
   1:N indicata nella finestra o scritta sul foglio, quando conosce i DPI o il formato
   della carta. Se manca tutto, mette una scala provvisoria (100 pixel = 1 m) e lo scrive
   nella riga di comando: usa allora **Calibra 2 punti**.
 - **Layer**: `MURI`, `SCALE`, `FINESTRE`, `PORTE`, `QUOTE` e `TESTI`, più `CARTIGLIO`
-  per la cornice del foglio e il cartiglio, quando ci sono. La divisione tra
+  per la cornice del foglio, il cartiglio e, sulle tavole quotate, titolo e linee di quota
+  esterne. La divisione tra
   muri, scale, finestre e porte vale per scansioni e foto; le linee prese direttamente da
   un PDF vettoriale vanno tutte su `MURI`.
-- **Quote e testi**: le quote lette diventano quote del CAD e le linee di quota disegnate
+- **Quote e testi**: le quote lette che concordano con la scala diventano quote del CAD, con
+  il numero scritto sul foglio, e le linee di quota disegnate
   non vengono ricopiate; le altre scritte diventano testi.
 
 Alla fine la riga di comando riporta le dimensioni trovate, da dove viene la scala e

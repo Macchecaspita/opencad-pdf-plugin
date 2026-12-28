@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::raster2dxf::ocr_text::{infer_drawing_unit, to_meters, ParsedDimension};
+use crate::raster2dxf::ocr_text::{infer_drawing_unit, mixed_units, to_meters, ParsedDimension};
 use crate::raster2dxf::{
     angle_diff_deg, DimensionConstraint, DimensionReport, ResolvedUnit, SolveConfig, SolveResult,
     SolvedCircle, SolvedDimension, SolvedSegment, UnitMode, VectorCircle, VectorSegment,
@@ -419,6 +419,11 @@ fn reapply_units(
         })
         .collect();
     let (inferred_unit, reason) = infer_drawing_unit(&parsed_like, config.unit_mode);
+    let mixed = mixed_units(
+        dimensions.iter().filter(|d| d.enabled).map(|d| (d.raw_text.as_str(), d.raw_value, d.unit_explicit)),
+        config.unit_mode,
+    );
+    let reason = if mixed { "Quote miste: con due decimali in metri, intere in centimetri".to_string() } else { reason };
 
     let out = dimensions
         .iter()
@@ -429,7 +434,8 @@ fn reapply_units(
                     UnitMode::Meters => ResolvedUnit::Meters,
                     UnitMode::Centimeters => ResolvedUnit::Centimeters,
                     UnitMode::Millimeters => ResolvedUnit::Millimeters,
-                    UnitMode::Auto => inferred_unit,
+                    // Decided when the number was read, with all the others at hand.
+                    UnitMode::Auto => dc.unit,
                 };
             }
             dc.value_meters = (to_meters(dc.raw_value, dc.unit) * 1e6).round() / 1e6;
@@ -723,8 +729,27 @@ impl<'a> LmProblem<'a> {
     }
 }
 
-/// Calibrate scale in metres and rectify geometry to satisfy dimension
-/// constraints (faithful port of `raster2dxf/backend/solver.py::solve_geometry`).
+/// Scale shared by the largest group of samples, and how many they are.
+fn agreed_scale(samples: &[f64]) -> (f64, usize) {
+    let group = |s: f64| -> Vec<f64> { samples.iter().copied().filter(|v| (v / s - 1.0).abs() <= 0.05).collect() };
+    let mut best: Vec<f64> = Vec::new();
+    // From the middle outwards: with no majority the middle one wins.
+    let mut order = samples.to_vec();
+    let mid = median_f64(samples.to_vec());
+    order.sort_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()));
+    for s in order {
+        let g = group(s);
+        if g.len() > best.len() {
+            best = g;
+        }
+    }
+    let n = best.len();
+    (median_f64(best), n)
+}
+
+/// Calibrate scale in metres and straighten the lines. The walls are never
+/// moved to fit a written dimension, only to fit one the user has set
+/// (from `raster2dxf/backend/solver.py::solve_geometry`).
 pub fn solve_geometry(
     segments: &[VectorSegment],
     circles: &[VectorCircle],
@@ -745,8 +770,7 @@ pub fn solve_geometry(
 
     // Step 1: Global / anisotropic X-Y scale calibration
     let mut scale_samples = Vec::new();
-    let mut chain_x = Vec::new();
-    let mut chain_y = Vec::new();
+
     let mut chain_any = Vec::new();
 
     for d in &mut dims_updated {
@@ -762,11 +786,6 @@ pub fn solve_geometry(
                 d.inferred_scale_m_per_px = Some((sc * 1e8).round() / 1e8);
                 scale_samples.push(sc);
                 chain_any.push(sc);
-                if dx > dy * 4.0 {
-                    chain_x.push(sc);
-                } else if dy > dx * 4.0 {
-                    chain_y.push(sc);
-                }
             }
         } else if let Some(ref sid) = d.segment_id {
             if let Some(&s) = seg_by_id.get(sid.as_str()) {
@@ -779,36 +798,20 @@ pub fn solve_geometry(
         }
     }
 
-    let (scale, scale_x, scale_y, scale_source) = if let Some(ms) = config.manual_scale_m_per_px.filter(|&v| v > 0.0) {
-        (ms, ms, ms, "Scala manuale / da scala nominale".to_string())
-    } else if !chain_x.is_empty() && !chain_y.is_empty() {
-        let sx = median_f64(chain_x);
-        let sy = median_f64(chain_y);
-        if (0.85..=1.18).contains(&(sx / sy.max(1e-9))) {
-            (
-                (sx + sy) * 0.5,
-                sx,
-                sy,
-                format!("Calibrata X/Y da {} catene di quota", chain_any.len()),
-            )
-        } else {
-            let s = median_f64(chain_any.clone());
-            (s, s, s, format!("Calibrata da {} catene di quota", chain_any.len()))
-        }
+    // One scale for the whole drawing, the same along X and Y: the shape stays
+    // the one of the scan. Dimensions that disagree with it are left out.
+    let (scale, scale_source) = if let Some(ms) = config.manual_scale_m_per_px.filter(|&v| v > 0.0) {
+        (ms, "Scala manuale / da scala nominale".to_string())
     } else if !chain_any.is_empty() {
-        let s = median_f64(chain_any.clone());
-        (s, s, s, format!("Calibrata da {} catene di quota", chain_any.len()))
+        let (s, n) = agreed_scale(&chain_any);
+        (s, format!("Calibrata da {n} catene di quota su {}", chain_any.len()))
     } else if !scale_samples.is_empty() {
-        let s = median_f64(scale_samples.clone());
-        (s, s, s, format!("Calibrata automaticamente da {} quote", scale_samples.len()))
+        let (s, n) = agreed_scale(&scale_samples);
+        (s, format!("Calibrata automaticamente da {n} quote su {}", scale_samples.len()))
     } else {
-        (
-            0.01,
-            0.01,
-            0.01,
-            "Scala provvisoria (100 px = 1 m): usa P2D_CALIBRA o imposta scala".to_string(),
-        )
+        (0.01, "Scala provvisoria (100 px = 1 m): usa P2D_CALIBRA o imposta scala".to_string())
     };
+    let (scale_x, scale_y) = (scale, scale);
 
     if enabled_segs.is_empty() && enabled_cirs.is_empty() {
         let reports = dims_updated
@@ -868,6 +871,8 @@ pub fn solve_geometry(
         .collect();
 
     let mut constrained_edge_targets: HashMap<usize, f64> = HashMap::new();
+    let mut moved_edges: HashSet<usize> = HashSet::new();
+    let mut moved_pairs: HashSet<String> = HashSet::new();
     let mut wall_pair_targets: HashMap<String, (usize, usize, usize, usize, usize, f64, f64)> = HashMap::new();
 
     for d in &mut dims_updated {
@@ -887,6 +892,9 @@ pub fn solve_geometry(
                     let init_dist = delta0.abs();
                     if init_dist > 1e-3 && (is_user_manual || (init_dist - d.value_meters).abs() / d.value_meters <= 0.15) {
                         let sign = if delta0 >= 0.0 { 1.0 } else { -1.0 };
+                        if is_user_manual {
+                            moved_pairs.insert(d.id.clone());
+                        }
                         wall_pair_targets.insert(d.id.clone(), (va1, vb1, va2, vb2, axis, sign, d.value_meters));
                     } else {
                         d.is_outlier = true;
@@ -902,6 +910,9 @@ pub fn solve_geometry(
                     .hypot(verts_m_init[vb][1] - verts_m_init[va][1]);
                 if is_user_manual || (init_len > 1e-4 && (init_len - d.value_meters).abs() / d.value_meters <= 0.09) {
                     constrained_edge_targets.insert(eidx, d.value_meters);
+                    if is_user_manual {
+                        moved_edges.insert(eidx);
+                    }
                 } else {
                     d.is_outlier = true;
                 }
@@ -926,7 +937,7 @@ pub fn solve_geometry(
             if dx0.hypot(dy0) < 1e-6 {
                 continue;
             }
-            let is_c = constrained_edge_targets.contains_key(&eidx);
+            let is_c = moved_edges.contains(&eidx);
             valid_edges.push((eidx, va, vb, dx0, dy0, is_c));
             if ortho_tol > 0.0 {
                 let ang = dy0.atan2(dx0).to_degrees().rem_euclid(180.0);
@@ -940,6 +951,7 @@ pub fn solve_geometry(
 
         let dim_constraints: Vec<(usize, usize, f64, f64)> = constrained_edge_targets
             .iter()
+            .filter(|(eidx, _)| moved_edges.contains(eidx))
             .filter_map(|(&eidx, &t)| {
                 let (va, vb) = edges[eidx];
                 (va != vb).then_some((va, vb, t, 120.0))
@@ -947,8 +959,9 @@ pub fn solve_geometry(
             .collect();
 
         let wall_constraints: Vec<(usize, usize, usize, usize, usize, f64, f64, f64)> = wall_pair_targets
-            .values()
-            .map(|&(va1, vb1, va2, vb2, axis, sign, t)| (va1, vb1, va2, vb2, axis, sign, t, 160.0))
+            .iter()
+            .filter(|(id, _)| moved_pairs.contains(*id))
+            .map(|(_, &(va1, vb1, va2, vb2, axis, sign, t))| (va1, vb1, va2, vb2, axis, sign, t, 160.0))
             .collect();
 
         if !valid_edges.is_empty()

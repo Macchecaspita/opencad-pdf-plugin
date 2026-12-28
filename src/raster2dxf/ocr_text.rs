@@ -226,6 +226,58 @@ fn strip_unit_suffix(s: &str) -> (Option<&'static str>, &str) {
     (None, trimmed)
 }
 
+/// A handwritten 5 is often read as "$" or "s": "$.80" is 5.80.
+fn mend_five(s: &str) -> String {
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut it = compact.chars();
+    let five = matches!(it.next(), Some('$' | 's' | 'S'));
+    let rest = it.as_str();
+    let decimals = rest.strip_prefix(['.', ',']).map(|r| r.trim_end_matches(['.', ':', '!']));
+    match decimals {
+        Some(d) if five && d.len() == 2 && d.bytes().all(|b| b.is_ascii_digit()) => format!("5.{d}"),
+        _ => s.to_string(),
+    }
+}
+
+/// Digits after the decimal point, 0 for a whole number.
+fn decimals(raw: &str) -> usize {
+    let raw = raw.trim_end_matches(|c: char| !c.is_ascii_digit());
+    raw.rfind(['.', ','])
+        .map_or(0, |p| raw[p + 1..].chars().take_while(|c| c.is_ascii_digit() || c.is_whitespace()).filter(|c| c.is_ascii_digit()).count())
+}
+
+/// Unit of one number. Many Italian drawings write 4.20 for metres and 26 for
+/// centimetres side by side: there the way it is written decides.
+pub fn unit_of(raw_text: &str, value: f64, inferred: ResolvedUnit, mixed: bool) -> ResolvedUnit {
+    if !mixed || inferred == ResolvedUnit::Millimeters {
+        return inferred;
+    }
+    if decimals(raw_text) == 2 && value < 100.0 {
+        ResolvedUnit::Meters
+    } else if value >= 10.0 && value.fract() == 0.0 {
+        ResolvedUnit::Centimeters
+    } else {
+        inferred
+    }
+}
+
+/// Numbers with two decimals and whole ones from 10 up, together and with no
+/// unit written: `(text, value, unit written)`.
+pub fn mixed_units<'a>(items: impl Iterator<Item = (&'a str, f64, bool)>, unit_mode: UnitMode) -> bool {
+    let (mut metres, mut whole) = (0, 0);
+    for (text, value, explicit) in items {
+        if explicit {
+            return false;
+        }
+        if decimals(text) == 2 && value < 100.0 {
+            metres += 1;
+        } else if value >= 10.0 && value.fract() == 0.0 {
+            whole += 1;
+        }
+    }
+    unit_mode == UnitMode::Auto && metres >= 2 && whole >= 2
+}
+
 /// Parse a raw text string into a numeric dimension if valid (faithful port of
 /// `raster2dxf/backend/ocr_dimensions.py::parse_dimension_string`).
 pub fn parse_dimension_string(raw_text: &str) -> Option<ParsedDimension> {
@@ -254,9 +306,16 @@ pub fn parse_dimension_string(raw_text: &str) -> Option<ParsedDimension> {
         }
     }
 
-    // Strip surrounding quotes/brackets
-    let mut s = trimmed.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '\'' | '"' | '`' | '~' | '_')).trim();
+    // Strip surrounding quotes/brackets and the ticks read as signs ("6.05.", "2.15:", "45!")
+    let mended = mend_five(trimmed);
+    let mut s = mended
+        .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '\'' | '"' | '`' | '~' | '_' | '$' | '!') || c.is_whitespace())
+        .trim_end_matches(|c: char| matches!(c, '.' | ',' | ':' | ';' | '-' | '\'') || c.is_whitespace());
     if !s.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // "110." is an item of a list, "6.05." a dimension.
+    if trimmed.ends_with('.') && s.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
 
@@ -456,6 +515,10 @@ pub fn extract_dimension_constraints(
     }
     let parsed_only: Vec<ParsedDimension> = parsed_pairs.iter().map(|(_, p)| p.clone()).collect();
     let (inferred_unit, reason) = infer_drawing_unit(&parsed_only, unit_mode);
+    let mixed = mixed_units(
+        parsed_pairs.iter().map(|(t, p)| (t.raw_text.as_str(), p.raw_value, p.unit_explicit)),
+        unit_mode,
+    );
 
     let constraints = parsed_pairs
         .into_iter()
@@ -464,7 +527,7 @@ pub fn extract_dimension_constraints(
             let eff_unit = if p.unit_explicit {
                 p.explicit_unit.unwrap_or(inferred_unit)
             } else {
-                inferred_unit
+                unit_of(&t.raw_text, p.raw_value, inferred_unit, mixed)
             };
             let val_m = (to_meters(p.raw_value, eff_unit) * 1_000_000.0).round() / 1_000_000.0;
             DimensionConstraint {

@@ -99,15 +99,17 @@ the proposed values usually do.
 
 - **Italian land registry plans in PDF**: the scan inside the drawn border is read as a
   scan, and the scale comes from the "10 metri" bar printed on the border.
-- **Scale**: otherwise found from the dimensions read on the drawing. If they are not enough, it
+- **Scale**: otherwise found from the dimensions read on the drawing that agree with each
+  other, one scale for the whole drawing. If they are not enough, it
   uses the 1:N scale given in the dialog or written on the sheet, when it knows the DPI or
   the paper size. With none of these it sets a provisional scale (100 pixels = 1 m) and
   says so on the command line: use **Calibra 2 punti** then.
 - **Layers**: `MURI` (walls), `SCALE` (stairs), `FINESTRE` (windows), `PORTE` (doors),
-  `QUOTE` (dimensions) and `TESTI` (text), plus `CARTIGLIO` for the sheet border and title
-  block, when there are any. Walls, stairs, windows, doors and the border are told apart
+  `QUOTE` (dimensions) and `TESTI` (text), plus `CARTIGLIO` for the sheet border, the title
+  block and, on dimensioned sheets, the title and outer dimension lines. Walls, stairs, windows, doors and the border are told apart
   on scans and photos; lines taken straight from a vector PDF all go on `MURI`.
-- **Dimensions and text**: the dimensions read become CAD dimensions, and the drawn
+- **Dimensions and text**: the dimensions read that agree with the scale become CAD
+  dimensions showing the number written on the sheet, and the drawn
   dimension lines are not copied; other words become text.
 
 At the end the command line gives the size found, where the scale comes from and the error

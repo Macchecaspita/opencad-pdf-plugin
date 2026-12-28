@@ -8,6 +8,7 @@
 //! `METRICO_M` dimension styling.
 
 pub mod cad_emit;
+pub mod chains;
 pub mod classifier;
 pub mod oblique;
 pub mod ocr_text;
@@ -458,6 +459,36 @@ pub fn process_bytes(
             }
         }
     }
+    // Dimensions measured on the ink between their ticks, when enough agree.
+    let mut agreed = None;
+    if solve_cfg.manual_scale_m_per_px.is_none() && opts.known_scale_denom.is_none() && used_mode != VectorMode::PdfVector {
+        if let Some(found) = chains::read(&preprocess::make_ink_mask(&doc.gray), &dimensions) {
+            let read = dimensions.iter().filter(|d| d.enabled).count();
+            for d in &mut dimensions {
+                d.enabled = false;
+            }
+            for m in &found.readings {
+                let d = &mut dimensions[m.dim];
+                d.enabled = true;
+                d.is_outlier = false;
+                d.is_chain_dim = true;
+                (d.p1, d.p2) = (Some(m.p1), Some(m.p2));
+                (d.segment_id, d.wall1_id, d.wall2_id) = (None, None, None);
+            }
+            solve_cfg.manual_scale_m_per_px = Some(found.m_per_px);
+            if opts.classify_layers && opts.separate_drawn_dim_lines {
+                let aside = chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px);
+                if aside > 0 {
+                    ai_summary.push(format!("{aside} linee di quota, titolo e pieghe sul layer CARTIGLIO"));
+                    for layer in ["MURI", "SCALE", "FINESTRE", "PORTE", sheet::LAYER] {
+                        let n = segments.iter().filter(|s| s.enabled && s.layer == layer).count();
+                        layer_counts.insert(layer.to_string(), n);
+                    }
+                }
+            }
+            agreed = Some(format!("Scala da {} quote concordi su {read} lette", found.readings.len()));
+        }
+    }
     let (detected_scale, detected_paper_mm) = ocr_text::detect_sheet_scale_and_paper(&texts);
     let has_sheet_scale_and_paper = opts.known_scale_denom.or(detected_scale).is_some()
         && (doc.dpi.is_some() || detected_paper_mm.is_some());
@@ -506,8 +537,11 @@ pub fn process_bytes(
         }
     }
 
-    let (solve_result, final_dims) =
+    let (mut solve_result, final_dims) =
         solver::solve_geometry(&segments, &circles, &dimensions, doc.height_px, &solve_cfg, false);
+    if let Some(source) = agreed {
+        solve_result.scale_source = source;
+    }
 
     Ok(PipelineOutput {
         file_type: doc.file_type,
@@ -590,6 +624,29 @@ mod tests {
         ]);
         assert_eq!(sc, Some(200.0));
         assert_eq!(paper, Some((210.0, 297.0)));
+    }
+
+    #[test]
+    fn reads_handwritten_numbers_with_stray_signs() {
+        for (text, value) in [("6.05.", 6.05), ("2.15:", 2.15), ("$4.12", 4.12), ("45!", 45.0), ("$.80", 5.8), ("s. 40", 5.4)] {
+            assert_eq!(parse_dimension_string(text).map(|p| p.raw_value), Some(value), "{text}");
+        }
+        assert!(parse_dimension_string(".25").is_none());
+        assert!(parse_dimension_string("110.").is_none());
+        assert!(parse_dimension_string("-0.50").is_none());
+    }
+
+    #[test]
+    fn metres_and_centimetres_on_the_same_sheet() {
+        use crate::raster2dxf::ocr_text::{mixed_units, unit_of};
+        let sheet = [("4.20", 4.2, false), ("6.05.", 6.05, false), ("26", 26.0, false), ("230", 230.0, false)];
+        assert!(mixed_units(sheet.into_iter(), UnitMode::Auto));
+        assert!(!mixed_units(sheet.into_iter(), UnitMode::Centimeters));
+        assert!(!mixed_units([("26", 26.0, false), ("230", 230.0, false)].into_iter(), UnitMode::Auto));
+        for (text, value, unit) in [("6.05.", 6.05, ResolvedUnit::Meters), ("26", 26.0, ResolvedUnit::Centimeters)] {
+            assert_eq!(unit_of(text, value, ResolvedUnit::Centimeters, true), unit);
+            assert_eq!(unit_of(text, value, ResolvedUnit::Meters, true), unit);
+        }
     }
 
     #[test]
@@ -695,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn classifies_stairs_and_rectifies_quoted_room_to_submillimetre_accuracy() {
+    fn classifies_stairs_and_keeps_the_shape_of_a_quoted_room() {
         let mk_seg = |id: &str, x1: f64, y1: f64, x2: f64, y2: f64| VectorSegment {
             id: id.into(),
             x1,
@@ -784,11 +841,11 @@ mod tests {
         let linked = link_dimensions_to_segments(&dims, &classified, false, None);
         let (res, _) = solve_geometry(&classified, &[], &linked, 600, &SolveConfig::default(), false);
         assert_eq!(res.constrained_count, 2);
-        assert!(
-            res.max_error_mm < 1.5,
-            "expected sub-1.5mm metric rectification error, got {} mm",
-            res.max_error_mm
-        );
+        // One scale for both sides: the walls are not moved to fit the numbers.
+        assert!(res.max_error_mm < 15.0, "{} mm", res.max_error_mm);
+        assert_eq!(res.scale_x_m_per_px, res.scale_y_m_per_px);
+        let ratio = res.width_m / res.height_m;
+        assert!((ratio - 405.0 / 304.0).abs() < 0.02, "{ratio}");
     }
 
     #[test]

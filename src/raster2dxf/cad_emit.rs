@@ -296,6 +296,11 @@ pub fn emit_to_host(
             e.base.common.layer = "QUOTE".to_string();
             e.base.common.color = Color::ByLayer;
             e.base.common.line_weight = LineWeight::ByLayer;
+            // The walls stay where they were scanned, so the number written on
+            // the sheet can differ a little from the measure: show the written one.
+            if let Some(d) = out.dimensions.iter().find(|d| d.id == sd.id && d.text_id.is_some() && d.is_chain_dim) {
+                e.base.user_text = Some(format!("{:.2}", d.value_meters));
+            }
             e.refresh_measurement();
             ents.push(EntityType::Dimension(Box::new(Dimension::Linear(e))));
         }
