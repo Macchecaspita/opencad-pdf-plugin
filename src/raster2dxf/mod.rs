@@ -9,9 +9,11 @@
 
 pub mod cad_emit;
 pub mod classifier;
+pub mod oblique;
 pub mod ocr_text;
 pub mod preprocess;
 pub mod refiner;
+pub mod sheet;
 pub mod solver;
 pub mod vectorizer;
 
@@ -374,6 +376,7 @@ pub fn process_bytes(
     );
 
     if opts.enable_ai_refiner && used_mode != VectorMode::PdfVector {
+        oblique::recover_oblique_lines(&mut segments, &doc.gray);
         let (refined_segs, geom_rep) = refiner::refine_geometry_local_ai(&segments, &doc.gray, 4.5, true);
         segments = refined_segs;
         ai_summary.extend(geom_rep.to_summary_lines());
@@ -390,10 +393,14 @@ pub fn process_bytes(
 
     let mut layer_counts = BTreeMap::new();
     if opts.classify_layers && used_mode != VectorMode::PdfVector {
-        let (classified_segs, updated_dims, counts) =
+        let (classified_segs, updated_dims, mut counts) =
             classifier::classify_drawing_layers(&segments, &dimensions, &texts, opts.separate_drawn_dim_lines);
         segments = classified_segs;
         dimensions = updated_dims;
+        let sheet_lines = sheet::separate_sheet_frame(&mut segments, &mut counts, doc.width_px, doc.height_px);
+        if sheet_lines > 0 {
+            ai_summary.push(format!("{sheet_lines} linee di cornice e cartiglio sul layer CARTIGLIO"));
+        }
         let chain_cnt = dimensions.iter().filter(|d| d.is_chain_dim).count();
         if let Some(&sc) = counts.get("SCALE") {
             if sc > 0 {

@@ -12,6 +12,18 @@ del rilascio.
 
 ## [Non rilasciato]
 
+### Aggiunto
+
+- **Raster2DXF Metrico**: la cornice del foglio e il cartiglio vanno sul nuovo layer
+  `CARTIGLIO`, non più su `MURI`. Per nasconderli basta spegnere il layer. Se il foglio
+  non ha una cornice riconoscibile non cambia niente.
+
+### Corretto
+
+- **Raster2DXF Metrico**: i muri obliqui non escono più spezzettati. Ogni linea inclinata
+  viene seguita sull'inchiostro fino ai suoi angoli e diventa una linea sola, e le
+  finestre in quei muri sono riconosciute anche se il vetro non è al centro.
+
 ## [0.6.0] - 2026-12-28
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.5.1.

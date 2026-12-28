@@ -1445,8 +1445,10 @@ pub fn refine_geometry_local_ai(
                 let px = ux * u + nx * n_mid;
                 let py = uy * u + ny * n_mid;
                 let mut min_v = 255u8;
-                // Sample ±1 px along wall normal only (stay strictly inside wall cavity!)
-                for dn in [-0.8f64, 0.0, 0.8] {
+                // The glass may be off centre: look at the middle of the cavity,
+                // well away from both wall faces.
+                let half = ((n_hi - n_lo) * 0.22).max(0.8);
+                for dn in [-half, -half * 0.5, 0.0, half * 0.5, half] {
                     let sx = (px + nx * dn).round() as isize;
                     let sy = (py + ny * dn).round() as isize;
                     if sx >= 0 && sy >= 0 && (sx as usize) < norm_gray.w && (sy as usize) < norm_gray.h {

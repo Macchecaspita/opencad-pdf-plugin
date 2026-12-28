@@ -102,7 +102,8 @@ the proposed values usually do.
   the paper size. With none of these it sets a provisional scale (100 pixels = 1 m) and
   says so on the command line: use **Calibra 2 punti** then.
 - **Layers**: `MURI` (walls), `SCALE` (stairs), `FINESTRE` (windows), `PORTE` (doors),
-  `QUOTE` (dimensions) and `TESTI` (text). Walls, stairs, windows and doors are told apart
+  `QUOTE` (dimensions) and `TESTI` (text), plus `CARTIGLIO` for the sheet border and title
+  block, when there are any. Walls, stairs, windows, doors and the border are told apart
   on scans and photos; lines taken straight from a vector PDF all go on `MURI`.
 - **Dimensions and text**: the dimensions read become CAD dimensions, and the drawn
   dimension lines are not copied; other words become text.

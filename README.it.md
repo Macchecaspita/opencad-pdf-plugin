@@ -127,7 +127,8 @@ inserire; di solito vanno bene i valori proposti.
   1:N indicata nella finestra o scritta sul foglio, quando conosce i DPI o il formato
   della carta. Se manca tutto, mette una scala provvisoria (100 pixel = 1 m) e lo scrive
   nella riga di comando: usa allora **Calibra 2 punti**.
-- **Layer**: `MURI`, `SCALE`, `FINESTRE`, `PORTE`, `QUOTE` e `TESTI`. La divisione tra
+- **Layer**: `MURI`, `SCALE`, `FINESTRE`, `PORTE`, `QUOTE` e `TESTI`, più `CARTIGLIO`
+  per la cornice del foglio e il cartiglio, quando ci sono. La divisione tra
   muri, scale, finestre e porte vale per scansioni e foto; le linee prese direttamente da
   un PDF vettoriale vanno tutte su `MURI`.
 - **Quote e testi**: le quote lette diventano quote del CAD e le linee di quota disegnate

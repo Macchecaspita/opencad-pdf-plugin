@@ -10,7 +10,7 @@ use ocs_plugin_api::host::{HostApi, LayerConfig, TableOperation, TextStyleConfig
 use codec::entities::{Circle, Dimension, DimensionLinear, Line, Text};
 use codec::{Color, EntityType, Handle, LineWeight, Vector3};
 
-use crate::raster2dxf::{DimStyleKind, PipelineOutput, SolveConfig};
+use crate::raster2dxf::{sheet, DimStyleKind, PipelineOutput, SolveConfig};
 
 const PROTOTIPO_LAYERS: &[(&str, u8, Option<i16>)] = &[
     ("MURI", 7, Some(40)),
@@ -216,13 +216,17 @@ pub fn emit_to_host(
         sr.solved_segments.len() + sr.solved_circles.len() + sr.solved_dimensions.len() + out.texts.len(),
     );
 
-    // 1. Segments on semantic layers (MURI, SCALE, FINESTRE, PORTE) — BYLAYER
+    if sr.solved_segments.iter().any(|s| s.layer == sheet::LAYER) {
+        ensure_prototipo_layer(host, sheet::LAYER, 8, None);
+    }
+
+    // 1. Segments on semantic layers (MURI, SCALE, FINESTRE, PORTE, CARTIGLIO) — BYLAYER
     for seg in &sr.solved_segments {
         if (seg.x2_m - seg.x1_m).hypot(seg.y2_m - seg.y1_m) < 1e-5 {
             continue;
         }
         let layer = match seg.layer.as_str() {
-            "MURI" | "FINESTRE" | "PORTE" | "SCALE" => seg.layer.clone(),
+            "MURI" | "FINESTRE" | "PORTE" | "SCALE" | sheet::LAYER => seg.layer.clone(),
             _ => "MURI".to_string(),
         };
         let mut l = Line::new();
