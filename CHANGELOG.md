@@ -12,6 +12,11 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.9.0] - 2026-12-29
+
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.8.0.
+> Il file per macOS può essere aggiunto alla release dopo quelli per Windows e Linux.
+
 ### Aggiunto
 
 - **Raster2DXF Metrico**: sui fogli disegnati con un solo spessore di linea i muri vengono
