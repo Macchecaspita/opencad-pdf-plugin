@@ -2070,6 +2070,28 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
             s.layer = "PORTE".to_string();
         }
     }
+    // The lines of one opening carry its number, and so do its leaves.
+    let mut holes: Vec<(Kind, Bar, f64, f64)> = Vec::new();
+    let mut of: Vec<Option<usize>> = Vec::new();
+    for (kind, b) in &found {
+        if *kind == Kind::Wall {
+            of.push(None);
+            continue;
+        }
+        let same = holes.iter().position(|h| {
+            h.0 == *kind && h.1.up == b.up && (h.1.lo - b.lo).abs() <= 1.0 && (h.1.hi - b.hi).abs() <= 1.0 && (h.1.pos - b.pos).abs() <= 40.0 * z1
+        });
+        of.push(Some(match same {
+            Some(i) => {
+                (holes[i].2, holes[i].3) = (holes[i].2.min(b.pos), holes[i].3.max(b.pos));
+                i
+            }
+            None => {
+                holes.push((*kind, b.clone(), b.pos, b.pos));
+                holes.len() - 1
+            }
+        }));
+    }
     for (i, (kind, b)) in found.iter().enumerate() {
         let [x1, y1, x2, y2] = if b.up {
             [b.pos, b.lo, b.pos, b.hi]
@@ -2077,7 +2099,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
             [b.lo, b.pos, b.hi, b.pos]
         };
         out.push(VectorSegment {
-            id: format!("tratto_grosso_{i}"),
+            id: of[i].map_or(format!("tratto_grosso_{i}"), |g| format!("apertura_{g}_{i}")),
             x1,
             y1,
             x2,
@@ -2095,6 +2117,11 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
         });
     }
     for (i, l) in leaves.iter().enumerate() {
+        let hole = holes.iter().position(|(_, b, p, q)| {
+            let tol = 7.0 * z1;
+            b.up == l.up && l.hinge >= b.lo - tol && l.hinge <= b.hi + tol && l.face >= p - tol && l.face <= q + tol
+        });
+        let name = hole.map_or(format!("battente_{i}"), |g| format!("anta_{g}_{i}"));
         let at = |t: f64, r: f64| {
             let (t, r) = (l.hinge + l.into * t, l.face + l.out * r);
             if l.up { [r, t] } else { [t, r] }
@@ -2107,7 +2134,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
         for (j, p) in path.windows(2).enumerate() {
             let (dx, dy) = (p[1][0] - p[0][0], p[1][1] - p[0][1]);
             out.push(VectorSegment {
-                id: format!("anta_{i}_{j}"),
+                id: format!("{name}_{j}"),
                 x1: p[0][0],
                 y1: p[0][1],
                 x2: p[1][0],

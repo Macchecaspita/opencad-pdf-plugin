@@ -9,11 +9,11 @@ use ocs_plugin_api::host::{HostApi, LayerConfig, TableOperation, TextStyleConfig
 
 use codec::entities::{
     BoundaryEdge, BoundaryPath, BoundaryPathFlags, Circle, Dimension, DimensionLinear, Hatch, HatchPattern, HatchPatternLine,
-    HatchPatternType, Line, PolylineEdge, Text,
+    HatchPatternType, Insert, Line, PolylineEdge, Text,
 };
 use codec::{Color, EntityType, Handle, LineWeight, Vector2, Vector3};
 
-use crate::raster2dxf::{angle_diff_deg, hatch, sheet, DimStyleKind, PipelineOutput, SolveConfig};
+use crate::raster2dxf::{angle_diff_deg, blocks, hatch, sheet, DimStyleKind, PipelineOutput, SolveConfig};
 
 const PROTOTIPO_LAYERS: &[(&str, u8, Option<i16>)] = &[
     ("MURI", 7, Some(40)),
@@ -243,6 +243,49 @@ pub fn hatch_entities(out: &PipelineOutput, offset_x_m: f64, offset_y_m: f64) ->
         .collect()
 }
 
+/// Define the blocks of the doors and windows. A name already in the drawing
+/// is left alone and the next free one is taken. `None`: not created.
+fn define_blocks(host: &mut dyn HostApi, shapes: &[blocks::Shape]) -> Vec<Option<String>> {
+    let has = |host: &dyn HostApi, name: &str| host.document().block_records.iter().any(|b| b.name.eq_ignore_ascii_case(name));
+    shapes
+        .iter()
+        .map(|s| {
+            let door = s.layer == "PORTE";
+            let base = format!("{}_{}", if door { "PORTA" } else { "FINESTRA" }, s.wide_cm);
+            let name = std::iter::once(base.clone()).chain((2..1000).map(|i| format!("{base}_{i}"))).find(|n| !has(&*host, n))?;
+            let lines = s
+                .lines()
+                .map(|[a, b]| {
+                    let mut l = Line::new();
+                    l.start = Vector3::new(a[0], a[1], 0.0);
+                    l.end = Vector3::new(b[0], b[1], 0.0);
+                    l.common.layer = "0".to_string();
+                    l.common.color = Color::ByLayer;
+                    EntityType::Line(l)
+                })
+                .collect();
+            let entities = host.add_entities(lines);
+            if entities.is_empty() {
+                return None;
+            }
+            let made = host.table_operation(TableOperation::BlockCreate {
+                name: name.clone(),
+                entities: entities.clone(),
+                base_point: [0.0, 0.0, 0.0],
+                erase_originals: true,
+                description: Some(format!("{} {} cm (Raster2DXF)", if door { "Porta" } else { "Finestra" }, s.wide_cm)),
+            });
+            if made.is_err() || !has(&*host, &name) {
+                for h in entities {
+                    host.remove_entity(h);
+                }
+                return None;
+            }
+            Some(name)
+        })
+        .collect()
+}
+
 /// Emit all solved segments, circles, dimensions, and texts of `out` into the
 /// active Open CAD Studio document shifted by `(offset_x_m, offset_y_m)`, and
 /// return the handles of every created entity.
@@ -290,9 +333,29 @@ pub fn emit_to_host(
     }
     ents.extend(hatch_entities(out, offset_x_m, offset_y_m).into_iter().map(|h| EntityType::Hatch(Box::new(h))));
 
+    // Doors and windows as blocks; one that cannot be made stays as lines.
+    let (shapes, places, mut in_block) = blocks::collect(&sr.solved_segments);
+    let names = define_blocks(host, &shapes);
+    if names.iter().any(Option::is_none) {
+        in_block.iter_mut().for_each(|b| *b = false);
+    } else {
+        for p in &places {
+            let Some(Some(name)) = names.get(p.shape) else { continue };
+            let mut e = Insert::new(name.clone(), Vector3::new(p.at[0] + offset_x_m, p.at[1] + offset_y_m, 0.0));
+            e.rotation = p.turn_deg.to_radians();
+            if p.mirrored {
+                e.set_y_scale(-1.0);
+            }
+            e.common.layer = shapes[p.shape].layer.clone();
+            e.common.color = Color::ByLayer;
+            e.common.line_weight = LineWeight::ByLayer;
+            ents.push(EntityType::Insert(e));
+        }
+    }
+
     // 1. Segments on semantic layers (MURI, SCALE, FINESTRE, PORTE, CARTIGLIO) — BYLAYER
-    for seg in &sr.solved_segments {
-        if (seg.x2_m - seg.x1_m).hypot(seg.y2_m - seg.y1_m) < 1e-5 {
+    for (seg, in_block) in sr.solved_segments.iter().zip(&in_block) {
+        if *in_block || (seg.x2_m - seg.x1_m).hypot(seg.y2_m - seg.y1_m) < 1e-5 {
             continue;
         }
         let layer = match seg.layer.as_str() {

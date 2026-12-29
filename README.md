@@ -104,6 +104,9 @@ the proposed values usually do.
   uses the 1:N scale given in the dialog or written on the sheet, when it knows the DPI or
   the paper size. With none of these it sets a provisional scale (100 pixels = 1 m) and
   says so on the command line: use **Calibra 2 punti** then.
+- **Dimension chains**: when the numbers of a chain add up to the overall dimension, to the
+  chain on the opposite side or to the scale found, the walls go to the written measures
+  instead of where the ink falls. A chain that does not add up moves nothing.
 - **Layers**: `MURI` (walls), `SCALE` (stairs), `FINESTRE` (windows), `PORTE` (doors),
   `RETINI` (slanted line hatches, as real CAD hatches inside their outline),
   `QUOTE` (dimensions) and `TESTI` (text), plus `CARTIGLIO` for the sheet border, the title
@@ -112,7 +115,7 @@ the proposed values usually do.
   Where walls are drawn with thicker strokes than the rest, they are told by their
   thickness: doors and windows are looked for in their gaps, and axes and dashes go on
   `CARTIGLIO`. Small scans are enlarged before reading, but a larger scan gives a better
-  result.
+  result. The doors and windows found this way are blocks, one for each equal type.
 - **Dimensions and text**: the dimensions read that agree with the scale become CAD
   dimensions showing the number written on the sheet; those with a `~` are measured, as the
   number could not be read. The drawn

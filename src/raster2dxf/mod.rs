@@ -7,11 +7,13 @@
 //! (`MURI`, `SCALE`, `FINESTRE`, `PORTE`, `RETINI`, `QUOTE`, `TESTI`) and `HAWKE` /
 //! `METRICO_M` dimension styling.
 
+pub mod blocks;
 pub mod cad_emit;
 pub mod chains;
 pub mod classifier;
 pub mod hatch;
 pub mod level;
+pub mod measures;
 pub mod oblique;
 pub mod ocr_text;
 pub mod preprocess;
@@ -393,7 +395,7 @@ pub fn process_bytes(
         }
     }
 
-    let (mut segments, circles, used_mode) = vectorizer::vectorize_document(
+    let (mut segments, mut circles, used_mode) = vectorizer::vectorize_document(
         &doc,
         &texts,
         opts.vector_mode,
@@ -616,7 +618,7 @@ pub fn process_bytes(
             }
         }
     }
-    let hatches = if hatched.is_empty() {
+    let mut hatches = if hatched.is_empty() {
         Vec::new()
     } else {
         let layer = (rebuilt || thickness.is_some()).then_some(sheet::LAYER);
@@ -628,6 +630,21 @@ pub fn process_bytes(
         }
         found
     };
+    // The measures written on the sheet, where they add up, go before the ink.
+    if let (Some(source), Some(m_per_px), true) = (&mut agreed, solve_cfg.manual_scale_m_per_px, solve_cfg.rectify_geometry) {
+        if let Some(r) = measures::settle(&mut segments, &mut circles, &mut dimensions, &mut texts, &mut hatches, m_per_px) {
+            solve_cfg.manual_scale_m_per_px = Some(r.m_per_px);
+            *source = format!("Scala da {} catene di quote che tornano", r.chains);
+            let round = measures::round_openings(&mut segments, &r);
+            ai_summary.push(format!(
+                "{} catene di quote tornano: {} fili di muro sulle misure scritte, {} quote ricavate dalla somma, {} aperture a misura tonda",
+                r.chains, r.faces, r.filled, round
+            ));
+            if r.wrong > 0 {
+                warnings.push(format!("{} quote non concordano con le catene: sono segnate ~ con la misura del disegno", r.wrong));
+            }
+        }
+    }
     let (detected_scale, detected_paper_mm) = ocr_text::detect_sheet_scale_and_paper(&texts);
     let has_sheet_scale_and_paper = opts.known_scale_denom.or(detected_scale).is_some()
         && (doc.dpi.is_some() || detected_paper_mm.is_some());

@@ -12,6 +12,23 @@ del rilascio.
 
 ## [Non rilasciato]
 
+### Aggiunto
+
+- **Raster2DXF Metrico**: porte e finestre riconosciute sulle scansioni a due penne sono
+  blocchi (`PORTA_80`, `FINESTRA_120`…). Quelle uguali usano lo stesso blocco, anche se
+  girate o specchiate.
+
+### Modificato
+
+- **Raster2DXF Metrico**: le catene di quote vengono verificate sommando i numeri. Se la
+  somma torna con la quota totale, con la catena di fronte o con la scala trovata, i fili
+  dei muri vanno esattamente sulle misure scritte e i numeri mancanti si ricavano dalla
+  somma. Una catena che non torna non sposta niente.
+- **Raster2DXF Metrico**: su questi fogli la scala viene dalle catene che tornano, e le
+  quote che le contraddicono sono segnate `~` con la misura del disegno.
+- **Raster2DXF Metrico**: se le quote del foglio vanno di 5 in 5 cm, anche porte e finestre
+  prendono la larghezza tonda più vicina.
+
 ## [0.7.0] - 2026-12-29
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.4.
@@ -35,6 +52,7 @@ del rilascio.
 - **Raster2DXF Metrico**: sugli stessi fogli porte e finestre sono cercate nelle
   interruzioni dei muri, e assi, tratteggi e segni di sezione vanno su `CARTIGLIO`.
   I fogli con un solo spessore sono letti come prima.
+
 ### Corretto
 
 - **Raster2DXF Metrico**: i muri esterni sono più completi, e i tramezzi molto più sottili

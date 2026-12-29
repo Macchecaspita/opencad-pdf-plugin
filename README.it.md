@@ -130,6 +130,9 @@ inserire; di solito vanno bene i valori proposti.
   1:N indicata nella finestra o scritta sul foglio, quando conosce i DPI o il formato
   della carta. Se manca tutto, mette una scala provvisoria (100 pixel = 1 m) e lo scrive
   nella riga di comando: usa allora **Calibra 2 punti**.
+- **Catene di quote**: se i numeri di una catena, sommati, tornano con la quota totale, con
+  la catena di fronte o con la scala trovata, i muri vanno sulle misure scritte invece che
+  dove cade l'inchiostro. Una catena che non torna non sposta niente.
 - **Layer**: `MURI`, `SCALE`, `FINESTRE`, `PORTE`, `RETINI` (retini a linee oblique, come
   veri retini del CAD chiusi nel loro contorno), `QUOTE` e `TESTI`, più `CARTIGLIO`
   per la cornice del foglio, il cartiglio e, sulle tavole quotate, titolo e linee di quota
@@ -139,6 +142,7 @@ inserire; di solito vanno bene i valori proposti.
   del resto, sono riconosciuti dallo spessore: porte e finestre si cercano nelle loro
   interruzioni, e assi e tratteggi vanno su `CARTIGLIO`. Le scansioni piccole vengono
   ingrandite prima della lettura, ma una scansione più grande dà un risultato migliore.
+  Le porte e le finestre trovate così sono blocchi, uno per ogni tipo uguale.
 - **Quote e testi**: le quote lette che concordano con la scala diventano quote del CAD, con
   il numero scritto sul foglio; quelle con `~` davanti sono misurate, perché il numero non
   si leggeva. Le linee di quota disegnate
