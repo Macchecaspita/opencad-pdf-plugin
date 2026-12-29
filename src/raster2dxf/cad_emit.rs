@@ -66,9 +66,9 @@ fn hawke_style(block: Option<Handle>, romans: bool) -> String {
 
 /// Where a dimension holds on to the walls: for each end the point of a wall
 /// line, and whether it was found.
-struct Hold {
-    ends: [Vector3; 2],
-    held: [bool; 2],
+pub(crate) struct Hold {
+    pub(crate) ends: [Vector3; 2],
+    pub(crate) held: [bool; 2],
 }
 
 /// Move the ends of a level or upright dimension onto the walls it measures.
@@ -99,26 +99,35 @@ fn hold(p: [Vector3; 2], at: Vector3, upright: bool, faces: &[(Vector3, Vector3)
     out
 }
 
+/// Answers of the command that ties a dimension: a point of a wall, or Enter
+/// to leave that end as it is.
+fn answers(h: &Hold) -> [CommandRequest; 2] {
+    [0, 1].map(|k| match h.held[k] {
+        true => CommandRequest::Point { point: [h.ends[k].x, h.ends[k].y, h.ends[k].z] },
+        false => CommandRequest::Enter,
+    })
+}
+
 /// Tie the dimensions to the walls, so that they follow them. The CAD does it
 /// with its own command: each point is asked in turn.
-fn associate(host: &mut dyn HostApi, dims: &[(Handle, Hold)]) -> Result<usize, String> {
+pub(crate) fn associate(host: &mut dyn HostApi, dims: &[(Handle, Hold)]) -> Result<usize, String> {
     let dims: Vec<&(Handle, Hold)> = dims.iter().filter(|(_, h)| h.held.contains(&true)).collect();
     if dims.is_empty() {
         return Ok(0);
     }
     let before = host.selection();
-    host.set_selection(&dims.iter().map(|(h, _)| *h).collect::<Vec<_>>())?;
-    let run = |host: &mut dyn HostApi| -> Result<(), String> {
+    let run = |host: &mut dyn HostApi, on: &[Handle], given: Vec<CommandRequest>| -> Result<(), String> {
+        host.set_selection(on)?;
         host.run_command(CommandRequest::Start { name: "DIMREASSOCIATE".to_string() })?;
-        for (_, h) in &dims {
-            for (p, held) in h.ends.iter().zip(h.held) {
-                let r = if held { CommandRequest::Point { point: [p.x, p.y, p.z] } } else { CommandRequest::Enter };
-                host.run_command(r)?;
-            }
-        }
-        Ok(())
+        given.into_iter().try_for_each(|r| host.run_command(r).map(|_| ()))
     };
-    let done = run(host);
+    let all: Vec<Handle> = dims.iter().map(|(h, _)| *h).collect();
+    let mut done = run(host, &all, dims.iter().flat_map(|(_, h)| answers(h)).collect());
+    // The CAD marks the point it asks for with a blue X, and forgets it on the
+    // screen when the last answer is a point. Ended by Enter it takes it away.
+    if done.is_ok() && dims[dims.len() - 1].1.held[1] {
+        done = run(host, &all[all.len() - 1..], vec![CommandRequest::Enter; 2]);
+    }
     if done.is_err() {
         let _ = host.run_command(CommandRequest::Cancel);
     }

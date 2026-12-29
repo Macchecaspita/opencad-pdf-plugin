@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use crate::raster2dxf::chains::MEASURED;
+use crate::raster2dxf::chains::{DERIVED, MEASURED};
 use crate::raster2dxf::hatch::HatchArea;
 use crate::raster2dxf::{angle_diff_deg, normalize_angle_deg, DetectedText, DimensionConstraint, ResolvedUnit, VectorCircle, VectorSegment};
 
@@ -86,7 +86,8 @@ fn mm(metres: f64) -> i64 {
     (metres * 1000.0).round() as i64
 }
 
-fn runs(dims: &[DimensionConstraint]) -> Vec<Run> {
+/// `sums`: with the totals that were not read but added up.
+fn runs(dims: &[DimensionConstraint], sums: bool) -> Vec<Run> {
     let mut lines: Vec<Run> = Vec::new();
     for (i, d) in dims.iter().enumerate().filter(|(_, d)| d.enabled && !d.is_outlier && d.is_chain_dim) {
         let Some((p, q)) = d.p1.zip(d.p2) else { continue };
@@ -96,7 +97,7 @@ fn runs(dims: &[DimensionConstraint]) -> Vec<Run> {
         if b - a < 3.0 {
             continue;
         }
-        let read = (d.raw_text != MEASURED && d.value_meters > 0.0).then(|| mm(d.value_meters));
+        let read = (d.raw_text != MEASURED && d.value_meters > 0.0 && (sums || d.confidence > DERIVED)).then(|| mm(d.value_meters));
         let part = Part { dim: Some(i), a, b, read, gap: false };
         match lines.iter_mut().find(|l| l.upright == upright && (l.pos - pos).abs() <= 6.0) {
             Some(l) => l.parts.push(part),
@@ -398,6 +399,34 @@ fn close(all: &[Run], grid: i64, m_per_px: f64, hints: &Hints) -> Vec<Closed> {
     done
 }
 
+/// The chains of a sheet drawn by hand. Lengths are a few hundredths off from
+/// one line to the next, so no two chains agree; but when all their numbers
+/// were read, are round and nearly fit the scale, they are right as they are.
+fn by_hand(all: &[Run], m_per_px: f64) -> Vec<Closed> {
+    // A tick drawn thick is not a stretch without its number.
+    let told = |p: &Part| p.read.is_some() || (p.gap && p.b - p.a <= 12.0);
+    let whole: Vec<usize> = (0..all.len()).filter(|&i| all[i].parts.iter().all(told)).collect();
+    let sum = |i: usize| all[i].parts.iter().filter_map(|p| p.read).sum::<i64>();
+    let numbers: Vec<i64> = whole.iter().flat_map(|&i| all[i].parts.iter().filter_map(|p| p.read)).collect();
+    let chains = |upright: bool| whole.iter().any(|&i| all[i].upright == upright && all[i].parts.len() >= 2);
+    let near = |i: usize| (sum(i) as f64 / ((all[i].b() - all[i].a()) * m_per_px * 1000.0) - 1.0).abs() <= 0.045;
+    // A long line with holes in it leaves too much untold.
+    let holes = all.iter().any(|r| r.parts.len() >= 2 && !r.parts.iter().all(told));
+    if numbers.len() < 8 || holes || !chains(true) || !chains(false) || numbers.iter().any(|v| v % 50 != 0) || !whole.iter().all(|&i| near(i)) {
+        return Vec::new();
+    }
+    whole
+        .into_iter()
+        .map(|run| {
+            let mut at = vec![0];
+            for p in &all[run].parts {
+                at.push(at[at.len() - 1] + p.read.unwrap_or(0));
+            }
+            Closed { run, at }
+        })
+        .collect()
+}
+
 /// Straight pieces between the faces whose place is written.
 #[derive(Debug, Clone)]
 struct Axis {
@@ -506,6 +535,36 @@ fn faces(segs: &[VectorSegment], upright: bool) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// The other face of the wall that has one at `f`: how far, with its sign.
+fn thickness(segs: &[VectorSegment], upright: bool, f: f64, m_per_px: f64) -> Option<f64> {
+    let line = |s: &VectorSegment| {
+        if upright {
+            ((s.x1 + s.x2) * 0.5, s.y1.min(s.y2), s.y1.max(s.y2))
+        } else {
+            ((s.y1 + s.y2) * 0.5, s.x1.min(s.x2), s.x1.max(s.x2))
+        }
+    };
+    let walls: Vec<(f64, f64, f64)> = segs
+        .iter()
+        .filter(|s| s.enabled && s.layer == "MURI" && s.length_px >= 12.0)
+        .filter(|s| angle_diff_deg(s.angle_deg, if upright { 90.0 } else { 0.0 }) <= 1.0)
+        .map(line)
+        .collect();
+    let mut beside: Vec<(f64, f64)> = Vec::new();
+    for a in walls.iter().filter(|w| (w.0 - f).abs() <= 1.5) {
+        for b in &walls {
+            let (gap, on) = (b.0 - f, a.2.min(b.2) - a.1.max(b.1));
+            if on > 0.0 && (0.08..=0.45).contains(&(gap.abs() * m_per_px)) {
+                match beside.iter_mut().find(|g| (g.0 - gap).abs() <= 1.5) {
+                    Some(g) => g.1 += on,
+                    None => beside.push((gap, on)),
+                }
+            }
+        }
+    }
+    beside.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|g| g.0)
+}
+
 /// Put the drawing on the measures of the chains that add up. `None`, and
 /// nothing changed, when no chain does.
 pub fn settle(
@@ -516,14 +575,28 @@ pub fn settle(
     hatches: &mut [HatchArea],
     m_per_px: f64,
 ) -> Option<Report> {
-    let mut all = runs(dims);
+    let mut all = runs(dims, false);
     reach(&mut all);
-    let all = all;
     let read: Vec<i64> = all.iter().flat_map(|r| r.parts.iter().filter_map(|p| p.read)).collect();
     let fives = read.len() >= 4 && read.iter().filter(|v| **v % 50 == 0).count() * 10 >= read.len() * 7;
     let grid = if fives { 50 } else { 10 };
     let hints = Hints::new(dims, &all);
-    let done = close(&all, grid, m_per_px, &hints);
+    let mut done = close(&all, grid, m_per_px, &hints);
+    // A total that was added up confirms its chain only at the scale of others.
+    let size = |all: &[Run], d: &Closed| d.at[d.at.len() - 1] as f64 / (all[d.run].b() - all[d.run].a());
+    if let Some(per_px) = done.iter().max_by_key(|d| d.at[d.at.len() - 1]).map(|d| size(&all, d)) {
+        let mut more = runs(dims, true);
+        reach(&mut more);
+        let also = close(&more, grid, per_px / 1000.0, &Hints::new(dims, &more));
+        if also.len() > done.len() && also.iter().all(|d| (size(&more, d) / per_px - 1.0).abs() <= SCALES) {
+            (all, done) = (more, also);
+        }
+    }
+    let loose = by_hand(&all, m_per_px);
+    let hand = done.len() * 2 < loose.len();
+    if hand {
+        done = loose;
+    }
     let length = |d: &Closed| all[d.run].b() - all[d.run].a();
     let longest = done.iter().max_by(|a, b| length(a).total_cmp(&length(b)))?;
     // One scale for the drawing: what differs along the other side is made up
@@ -533,21 +606,31 @@ pub fn settle(
     let mut sides: [Vec<(usize, f64)>; 2] = [Vec::new(), Vec::new()];
     let mut fits = [None, None];
     for k in 0..2 {
-        let here: Vec<usize> = (0..done.len()).filter(|&i| all[done[i].run].upright == (k == 1)).collect();
+        let mut here: Vec<usize> = (0..done.len()).filter(|&i| all[done[i].run].upright == (k == 1)).collect();
         let Some(&base) = here.iter().max_by(|&&a, &&b| length(&done[a]).total_cmp(&length(&done[b]))) else { continue };
         let (zero, k_px) = fit(&ticks(&all[done[base].run], &done[base].at));
         let mut together: Vec<Tick> = Vec::new();
+        here.sort_by(|&a, &b| length(&done[b]).total_cmp(&length(&done[a])));
         for i in here {
             let mut own = ticks(&all[done[i].run], &done[i].at);
             let mut off: Vec<f64> = own.iter().map(|t| (t.mid() - zero) / k_px - t.mm).collect();
             off.sort_by(f64::total_cmp);
-            let off = off[off.len() / 2];
-            let off = if off.abs() < 60.0 { 0.0 } else { (off / grid as f64).round() * grid as f64 };
+            let mean = off.iter().sum::<f64>() / off.len() as f64;
+            let off = if hand { mean } else { off[off.len() / 2] };
+            // Two chains that start or stop at the same wall share its place.
+            let shared = together
+                .iter()
+                .flat_map(|t| own.iter().map(move |o| ((t.mid() - o.mid()).abs(), t.mm - o.mm)))
+                .filter(|s| hand && s.0 <= SAME)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let off = if let Some(s) = shared {
+                s.1
+            } else if off.abs() < 60.0 { 0.0 } else { (off / grid as f64).round() * grid as f64 };
             own.iter_mut().for_each(|t| t.mm += off);
             together.extend(own);
             sides[k].push((i, off));
         }
-        fits[k] = Some(fit_on(&together, &faces(segs, k == 0)));
+        fits[k] = Some(if hand { (zero, k_px) } else { fit_on(&together, &faces(segs, k == 0)) });
     }
     let scale = 1.0 / fits[main]?.1;
     let mut report = Report { chains: done.len(), m_per_px: scale / 1000.0, fives, ..Report::default() };
@@ -574,13 +657,22 @@ pub fn settle(
                 // and so may the wall: the face that suits both is taken.
                 let due = zero + m / own;
                 let from = |f: f64| (t.lo - f).max(f - t.hi).max(0.0);
-                let score = |f: &(f64, f64)| (f.0 - due).abs() + from(f.0) * 0.5 - f.1.min(100.0) / 50.0;
+                // By hand only the tick tells which wall is meant.
+                let (trust, slack) = if hand { (0.05, TICK * 4.0) } else { (1.0, TICK) };
+                let score = |f: &(f64, f64)| (f.0 - due).abs() * trust + from(f.0) * 0.5 - f.1.min(100.0) / 50.0;
                 let near = faces
                     .iter()
-                    .filter(|f| (from(f.0) <= FACE && (f.0 - due).abs() <= TICK) || (f.0 - due).abs() <= FACE * 0.5)
+                    .filter(|f| (from(f.0) <= if hand && (i == 0 || i + 1 == ticks.len()) { TICK } else { FACE } && (f.0 - due).abs() <= slack) || (!hand && (f.0 - due).abs() <= FACE * 0.5))
                     .min_by(|a, b| score(a).total_cmp(&score(b)));
                 match near {
-                    Some(f) => pins.push((f.0, m, (f.0 - due).abs())),
+                    Some(f) => {
+                        pins.push((f.0, m, (f.0 - due).abs() * trust));
+                        // The wall keeps its thickness where the room does not.
+                        if let Some(gap) = thickness(segs, !upright, f.0, m_per_px).filter(|_| hand) {
+                            let thick = (gap * own / grid as f64).round() * grid as f64;
+                            pins.push((f.0 + gap, m + thick, 3.0 + (f.0 - due).abs() * trust));
+                        }
+                    }
                     None if i == 0 || i + 1 == ticks.len() => pins.push((px, m, (px - due).abs() + 2.0)),
                     None => {}
                 }
@@ -595,7 +687,7 @@ pub fn settle(
         // Two that would turn the drawing over, or stretch it: the worse goes.
         while let Some(i) = (1..pins.len()).find(|&i| {
             let (px, to) = (pins[i].0 - pins[i - 1].0, (pins[i].1 - pins[i - 1].1) / own);
-            px < 1.0 || to < px * 0.35 || (to - px).abs() > TICK + px * SCALES
+            px < 1.0 || to < px * 0.35 || (to - px).abs() > if hand { TICK * 2.5 + px * 0.045 } else { TICK + px * SCALES }
         }) {
             pins.remove(if pins[i].2 > pins[i - 1].2 { i } else { i - 1 });
         }
@@ -889,6 +981,39 @@ mod tests {
         assert_eq!((r.chains, r.wrong), (2, 1));
         assert_eq!(d[n..n + 7].iter().map(|d| mm(d.value_meters)).sum::<i64>(), 9000);
         assert_eq!((mm(d[n + 7].value_meters), d[n + 7].raw_text.as_str()), (9000, MEASURED));
+    }
+
+    /// A real sheet by hand: every chain has a scale of its own.
+    #[test]
+    fn by_hand_all_the_dimensions_reach_their_walls() {
+        let rows = [
+            (false, 2283.0, vec![(234.0, 356.0, 1.2), (356.0, 938.0, 6.0), (938.0, 1613.0, 7.1)]),
+            (true, 106.0, vec![(733.0, 917.0, 2.0), (917.0, 1547.0, 6.6), (1548.0, 2134.0, 6.25)]),
+            (true, 1848.0, vec![(732.0, 1114.0, 3.9), (1122.0, 1636.0, 5.45)]),
+            (true, 348.0, vec![(275.0, 730.0, 4.8)]),
+        ];
+        let sheet = |first: f64| -> Vec<DimensionConstraint> {
+            let mut d: Vec<_> = rows.iter().flat_map(|(up, pos, r)| r.iter().map(|(a, b, v)| dim(*up, *a, *b, *pos, Some(*v)))).collect();
+            d[0].value_meters = first;
+            d
+        };
+        let walls = || -> Vec<VectorSegment> {
+            [240.0, 357.0, 938.0, 966.0, 1605.0].iter().map(|x| seg("m", "MURI", *x, 500.0, *x, 900.0)).collect()
+        };
+        let (mut d, mut s) = (sheet(1.2), walls());
+        let r = settle(&mut s, &mut [], &mut d, &mut [], &mut [], 0.01057).unwrap();
+        for d in &d {
+            let (p, q) = (d.p1.unwrap(), d.p2.unwrap());
+            assert!(((q[0] - p[0]).hypot(q[1] - p[1]) * r.m_per_px - d.value_meters).abs() < 1e-6, "{}", d.raw_text);
+        }
+        let from = |i: usize| ((s[i].x1 - s[0].x1) * r.m_per_px * 1000.0).round();
+        // The wall at 7.2 is still thirty thick.
+        assert_eq!([1, 2, 3, 4].map(from), [1200.0, 7200.0, 7500.0, 14300.0]);
+        assert!((s[1].x1 - d[0].p2.unwrap()[0]).abs() < 1e-6);
+        // One number that is not round: they are not to be trusted so far.
+        let mut s = walls();
+        assert!(settle(&mut s, &mut [], &mut sheet(1.23), &mut [], &mut [], 0.01057).is_none());
+        assert_eq!(s[0].x1, 240.0);
     }
 
     #[test]

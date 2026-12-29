@@ -1523,6 +1523,7 @@ mod tests {
         errors: Vec<String>,
         infos: Vec<String>,
         started: usize,
+        commands: Vec<ocs_plugin_api::host::CommandRequest>,
     }
 
     impl HostApi for FakeHost {
@@ -1579,6 +1580,17 @@ mod tests {
         fn selection(&self) -> Vec<Handle> {
             self.selection.clone()
         }
+        fn set_selection(&mut self, handles: &[Handle]) -> Result<(), String> {
+            self.selection = handles.to_vec();
+            Ok(())
+        }
+        fn run_command(
+            &mut self,
+            request: ocs_plugin_api::host::CommandRequest,
+        ) -> Result<ocs_plugin_api::host::CommandOutcome, String> {
+            self.commands.push(request);
+            Ok(Default::default())
+        }
         fn update_entities_transaction(&mut self, _: &str, entities: Vec<EntityType>) -> Result<(), String> {
             if self.locked {
                 return Err("entity is on a locked layer".to_string());
@@ -1592,6 +1604,23 @@ mod tests {
             }
             self.undo_steps += 1;
             Ok(())
+        }
+    }
+
+    /// Ended by a point, the command leaves its blue X on the screen.
+    #[test]
+    fn tying_the_dimensions_never_ends_with_a_point() {
+        use crate::raster2dxf::cad_emit::{associate, Hold};
+        use ocs_plugin_api::host::CommandRequest as R;
+        let v = |x: f64| codec::Vector3::new(x, 0.0, 0.0);
+        for (last, sent) in [(true, 8), (false, 5)] {
+            let dims = [[true; 2], [true, last]].map(|held| Hold { ends: [v(1.0), v(2.0)], held });
+            let dims: Vec<_> = (0x2A..).map(Handle::new).zip(dims).collect();
+            let mut host = FakeHost { selection: vec![Handle::new(7)], ..FakeHost::default() };
+            assert_eq!(associate(&mut host, &dims), Ok(2));
+            assert_eq!(host.commands.len(), sent);
+            assert_eq!(host.commands.last(), Some(&R::Enter));
+            assert_eq!(host.selection, [Handle::new(7)]);
         }
     }
 

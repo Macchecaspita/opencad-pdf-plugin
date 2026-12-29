@@ -11,6 +11,9 @@ use crate::raster2dxf::{angle_diff_deg, sheet, DimensionConstraint, VectorSegmen
 /// Text of a dimension measured because its number could not be read.
 pub const MEASURED: &str = "~";
 
+/// Confidence of a number that is the sum of others: it cannot confirm them.
+pub const DERIVED: f64 = 0.5;
+
 /// Numbers that must agree before the scale is trusted.
 const MIN_AGREEING: usize = 3;
 /// Shorter spans confirm a scale but do not decide it: a pixel weighs too much.

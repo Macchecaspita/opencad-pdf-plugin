@@ -28,6 +28,10 @@ del rilascio.
 - **Raster2DXF Metrico**: letti i numeri scritti grandi, quelli verticali che il lettore
   prendeva capovolti e gli spessori scritti sopra tratti molto corti.
 - **Raster2DXF Metrico**: tolte dal disegno anche le vecchie linee delle quote più esterne.
+- **Raster2DXF Metrico**: sui fogli disegnati a mano, dove ogni catena di quote ha una scala un po' diversa,
+  i muri vanno sulle misure scritte e ogni quota arriva al filo del muro che misura.
+- **Raster2DXF Metrico**: dopo l'importazione non resta più sullo schermo una croce blu che non si
+  può selezionare.
 
 ## [0.8.0] - 2026-12-29
 

@@ -515,6 +515,7 @@ pub fn complete(
         if let Some(sum) = sum.filter(|s| (s / d.value_meters - 1.0).abs() <= 0.08) {
             d.raw_text = format!("{sum:.2}");
             (d.raw_value, d.value_meters) = (sum, sum);
+            d.confidence = chains::DERIVED;
             read += 1;
             measured -= 1;
         }
