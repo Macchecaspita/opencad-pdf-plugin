@@ -12,6 +12,8 @@ del rilascio.
 
 ## [Non rilasciato]
 
+## [0.7.0] - 2026-12-29
+
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.4.
 >
 > Sostituisce la 1.0.0, ritirata poco dopo la pubblicazione, e ne contiene le novità: la
