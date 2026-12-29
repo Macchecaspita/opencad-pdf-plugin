@@ -5,7 +5,7 @@
 //! `BLK1` architectural tick block, and `HAWKE` / `METRICO_M` dimension styles.
 
 use ocs_plugin_api::host::codec;
-use ocs_plugin_api::host::{HostApi, LayerConfig, TableOperation, TextStyleConfig};
+use ocs_plugin_api::host::{CommandRequest, HostApi, LayerConfig, TableOperation, TextStyleConfig};
 
 use codec::entities::{
     BoundaryEdge, BoundaryPath, BoundaryPathFlags, Circle, Dimension, DimensionLinear, Hatch, HatchPattern, HatchPatternLine,
@@ -13,7 +13,7 @@ use codec::entities::{
 };
 use codec::{Color, EntityType, Handle, LineWeight, Vector2, Vector3};
 
-use crate::raster2dxf::{angle_diff_deg, blocks, hatch, sheet, DimStyleKind, PipelineOutput, SolveConfig};
+use crate::raster2dxf::{angle_diff_deg, blocks, furniture, hatch, sheet, DimStyleKind, PipelineOutput, SolveConfig};
 
 const PROTOTIPO_LAYERS: &[(&str, u8, Option<i16>)] = &[
     ("MURI", 7, Some(40)),
@@ -37,6 +37,93 @@ fn ensure_prototipo_layer(host: &mut dyn HostApi, name: &str, aci: u8, lw: Optio
     if host.add_layer(config()).is_none() {
         let _ = host.table_operation(TableOperation::LayerCreate { config: config() });
     }
+}
+
+/// The HAWKE style, as the CAD reads it: blocks by handle, not by name.
+/// One value of the wrong kind and it refuses the whole style.
+fn hawke_style(block: Option<Handle>, romans: bool) -> String {
+    let layer = 256; // by layer
+    let mut p = serde_json::json!({
+        "dimasz": 0.08, "dimexo": 0.05, "dimdli": 0.0, "dimexe": 0.0, "dimtad": 1, "dimtxt": 0.14, "dimgap": 0.05,
+        "dimdec": 2, "dimdsep": 46, "dimscale": 1.0, "dimlfac": 1.0,
+        "dimclrd": layer, "dimclre": layer, "dimclrt": layer,
+        "dimse1": true, "dimse2": true, "dimtix": true, "dimsah": false, "dimtsz": 0.0,
+    });
+    if romans {
+        p["dimtxsty"] = "ROMANS".into();
+    }
+    match block {
+        Some(b) => {
+            for k in ["dimblk", "dimblk1", "dimblk2"] {
+                p[k] = serde_json::json!(b);
+                p[format!("{k}_name")] = "BLK1".into();
+            }
+        }
+        None => p["dimtsz"] = 0.08.into(),
+    }
+    p.to_string()
+}
+
+/// Where a dimension holds on to the walls: for each end the point of a wall
+/// line, and whether it was found.
+struct Hold {
+    ends: [Vector3; 2],
+    held: [bool; 2],
+}
+
+/// Move the ends of a level or upright dimension onto the walls it measures.
+/// `faces`: the lines of the walls as they are drawn; `at`: a point of the
+/// dimension line.
+fn hold(p: [Vector3; 2], at: Vector3, upright: bool, faces: &[(Vector3, Vector3)]) -> Hold {
+    let along = |v: Vector3| if upright { v.y } else { v.x };
+    let beside = |v: Vector3| if upright { v.x } else { v.y };
+    let mut out = Hold { ends: p, held: [false; 2] };
+    for (k, e) in p.iter().enumerate() {
+        let best = faces
+            .iter()
+            .filter(|(a, b)| (along(*a) - along(*b)).abs() <= 0.005 && (beside(*a) - beside(*b)).abs() >= 0.2)
+            .map(|(a, b)| if (beside(*a) - beside(at)).abs() <= (beside(*b) - beside(at)).abs() { *a } else { *b })
+            .map(|q| ((along(q) - along(*e)).abs(), (beside(q) - beside(at)).abs(), q))
+            .filter(|(off, ..)| *off <= 0.08)
+            .min_by(|a, b| (a.0 * 20.0 + a.1).total_cmp(&(b.0 * 20.0 + b.1)));
+        if let Some((_, _, q)) = best {
+            out.ends[k] = q;
+            out.held[k] = true;
+        }
+    }
+    // Never at the price of the measure.
+    let long = |e: &[Vector3; 2]| along(e[1]) - along(e[0]);
+    if (long(&out.ends) - long(&p)).abs() > (long(&p).abs() * 0.025).max(0.05) || long(&out.ends).abs() < 0.03 {
+        return Hold { ends: p, held: [false; 2] };
+    }
+    out
+}
+
+/// Tie the dimensions to the walls, so that they follow them. The CAD does it
+/// with its own command: each point is asked in turn.
+fn associate(host: &mut dyn HostApi, dims: &[(Handle, Hold)]) -> Result<usize, String> {
+    let dims: Vec<&(Handle, Hold)> = dims.iter().filter(|(_, h)| h.held.contains(&true)).collect();
+    if dims.is_empty() {
+        return Ok(0);
+    }
+    let before = host.selection();
+    host.set_selection(&dims.iter().map(|(h, _)| *h).collect::<Vec<_>>())?;
+    let run = |host: &mut dyn HostApi| -> Result<(), String> {
+        host.run_command(CommandRequest::Start { name: "DIMREASSOCIATE".to_string() })?;
+        for (_, h) in &dims {
+            for (p, held) in h.ends.iter().zip(h.held) {
+                let r = if held { CommandRequest::Point { point: [p.x, p.y, p.z] } } else { CommandRequest::Enter };
+                host.run_command(r)?;
+            }
+        }
+        Ok(())
+    };
+    let done = run(host);
+    if done.is_err() {
+        let _ = host.run_command(CommandRequest::Cancel);
+    }
+    let _ = host.set_selection(&before);
+    done.map(|()| dims.len())
 }
 
 /// Ensure `ROMANS` text style, `BLK1` architectural tick block, and `HAWKE` or
@@ -99,65 +186,33 @@ pub fn ensure_prototipo_styles_and_blocks(
         .text_styles
         .iter()
         .any(|t| t.name.eq_ignore_ascii_case("ROMANS"));
-    let has_blk1_now = host
-        .document()
-        .block_records
-        .iter()
-        .any(|b| b.name.eq_ignore_ascii_case("BLK1"));
-
     match kind {
         DimStyleKind::Hawke => {
             let name = "HAWKE".to_string();
-            if !host.document().dim_styles.iter().any(|s| s.name == name) {
-                let base_props = r#"{"dimasz":0.08,"dimexo":0.05,"dimdli":0.0,"dimexe":0.0,"dimtad":1,"dimtxt":0.14,"dimgap":0.05,"dimdec":2,"dimdsep":46,"dimscale":1.0,"dimlfac":1.0,"dimclrd":256,"dimclre":256,"dimclrt":256}"#;
-                let _ = host.table_operation(TableOperation::DimStyleCreate {
-                    name: name.clone(),
-                    copy_from: None,
-                    properties: base_props.to_string(),
-                });
-                for prop in [
-                    r#"{"dimse1":true}"#,
-                    r#"{"dimse2":true}"#,
-                    r#"{"dimtix":true}"#,
-                ] {
-                    let _ = host.table_operation(TableOperation::DimStyleModify {
-                        name: name.clone(),
-                        properties: prop.to_string(),
-                    });
-                }
-                if has_romans {
-                    let _ = host.table_operation(TableOperation::DimStyleModify {
-                        name: name.clone(),
-                        properties: r#"{"dimtxsty":"ROMANS"}"#.to_string(),
-                    });
-                }
-                if has_blk1_now {
-                    for prop in [r#"{"dimblk1":"BLK1"}"#, r#"{"dimblk2":"BLK1"}"#] {
-                        let _ = host.table_operation(TableOperation::DimStyleModify {
-                            name: name.clone(),
-                            properties: prop.to_string(),
-                        });
-                    }
-                } else {
-                    let _ = host.table_operation(TableOperation::DimStyleModify {
-                        name: name.clone(),
-                        properties: r#"{"dimtsz":0.08}"#.to_string(),
-                    });
-                }
+            let block = host.document().block_records.iter().find(|b| b.name.eq_ignore_ascii_case("BLK1")).map(|b| b.handle);
+            let known = host.document().dim_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&name)).map(|s| s.dimblk.is_null() && s.dimblk1.is_null());
+            let props = hawke_style(block, has_romans);
+            let done = match known {
+                None => host.table_operation(TableOperation::DimStyleCreate { name: name.clone(), copy_from: None, properties: props }).map(|_| ()),
+                // One left without its tick by an earlier version is put right.
+                Some(true) if block.is_some() => host.table_operation(TableOperation::DimStyleModify { name: name.clone(), properties: props }).map(|_| ()),
+                Some(_) => Ok(()),
+            };
+            if let Err(e) = done {
+                host.push_info(&format!("Stile di quota HAWKE non impostato: {e}"));
             }
             name
         }
         DimStyleKind::MetricoM => {
             let name = "METRICO_M".to_string();
             let dim_txt_h = (max_span_m * 0.022).clamp(0.015, 0.26);
-            let props = format!(
-                r#"{{"dimtxt":{dim_txt_h},"dimasz":{},"dimtsz":{},"dimdec":2,"dimdsep":46,"dimtad":1,"dimgap":{},"dimexo":{},"dimexe":{},"dimscale":1.0,"dimlfac":1.0,"dimclrd":256,"dimclre":256,"dimclrt":256}}"#,
-                dim_txt_h * 0.7,
-                dim_txt_h * 0.5,
-                dim_txt_h * 0.35,
-                dim_txt_h * 0.3,
-                dim_txt_h * 0.4,
-            );
+            let layer = 256; // by layer
+            let props = serde_json::json!({
+                "dimtxt": dim_txt_h, "dimasz": dim_txt_h * 0.7, "dimtsz": dim_txt_h * 0.5, "dimdec": 2, "dimdsep": 46, "dimtad": 1,
+                "dimgap": dim_txt_h * 0.35, "dimexo": dim_txt_h * 0.3, "dimexe": dim_txt_h * 0.4, "dimscale": 1.0, "dimlfac": 1.0,
+                "dimclrd": layer, "dimclre": layer, "dimclrt": layer,
+            })
+            .to_string();
             if host
                 .table_operation(TableOperation::DimStyleCreate {
                     name: name.clone(),
@@ -327,6 +382,10 @@ pub fn emit_to_host(
         ensure_prototipo_layer(host, sheet::LAYER, 8, None);
     }
 
+    if sr.solved_segments.iter().any(|s| s.layer == furniture::LAYER) {
+        ensure_prototipo_layer(host, furniture::LAYER, 30, None);
+    }
+
     // 0. Hatches first: the lines are drawn over them.
     if !out.hatches.is_empty() {
         ensure_prototipo_layer(host, hatch::LAYER, 8, None);
@@ -353,18 +412,23 @@ pub fn emit_to_host(
         }
     }
 
+    let mut faces: Vec<(Vector3, Vector3)> = Vec::new();
+    let mut held: Vec<(usize, Hold)> = Vec::new();
     // 1. Segments on semantic layers (MURI, SCALE, FINESTRE, PORTE, CARTIGLIO) — BYLAYER
     for (seg, in_block) in sr.solved_segments.iter().zip(&in_block) {
         if *in_block || (seg.x2_m - seg.x1_m).hypot(seg.y2_m - seg.y1_m) < 1e-5 {
             continue;
         }
         let layer = match seg.layer.as_str() {
-            "MURI" | "FINESTRE" | "PORTE" | "SCALE" | sheet::LAYER => seg.layer.clone(),
+            "MURI" | "FINESTRE" | "PORTE" | "SCALE" | furniture::LAYER | sheet::LAYER => seg.layer.clone(),
             _ => "MURI".to_string(),
         };
         let mut l = Line::new();
         l.start = Vector3::new(seg.x1_m + offset_x_m, seg.y1_m + offset_y_m, 0.0);
         l.end = Vector3::new(seg.x2_m + offset_x_m, seg.y2_m + offset_y_m, 0.0);
+        if layer == "MURI" {
+            faces.push((l.start, l.end));
+        }
         l.common.layer = layer;
         l.common.color = Color::ByLayer;
         l.common.line_weight = LineWeight::ByLayer;
@@ -421,7 +485,20 @@ pub fn emit_to_host(
                 (Vector3::new(mx, my, 0.0), dy.atan2(dx))
             };
 
-            let mut e = DimensionLinear::new(p1, p2);
+            // On the walls, when it is level or upright.
+            let turn = rot.to_degrees();
+            let upright = angle_diff_deg(turn, 90.0) <= 1.5;
+            let on = if upright || angle_diff_deg(turn, 0.0) <= 1.5 {
+                hold([p1, p2], def_pt, upright, &faces)
+            } else {
+                Hold { ends: [p1, p2], held: [false; 2] }
+            };
+            let rot = match (on.held.contains(&true), upright) {
+                (false, _) => rot,
+                (true, true) => std::f64::consts::FRAC_PI_2,
+                (true, false) => 0.0,
+            };
+            let mut e = DimensionLinear::new(on.ends[0], on.ends[1]);
             e.rotation = rot;
             e.definition_point = def_pt;
             e.base.definition_point = def_pt;
@@ -432,13 +509,19 @@ pub fn emit_to_host(
             // The walls stay where they were scanned, so the number written on
             // the sheet can differ a little from the measure: show the written one.
             if let Some(d) = out.dimensions.iter().find(|d| d.id == sd.id && d.text_id.is_some() && d.is_chain_dim) {
-                e.base.user_text = Some(if d.raw_text == crate::raster2dxf::chains::MEASURED {
-                    "~<>".to_string()
+                let span = if upright { on.ends[1].y - on.ends[0].y } else { on.ends[1].x - on.ends[0].x }.abs();
+                let written = format!("{:.2}", d.value_meters);
+                e.base.user_text = if d.raw_text == crate::raster2dxf::chains::MEASURED {
+                    Some("~<>".to_string())
+                } else if on.held == [true; 2] && format!("{span:.2}") == written {
+                    // The measure says the same: it stays live.
+                    None
                 } else {
-                    format!("{:.2}", d.value_meters)
-                });
+                    Some(written)
+                };
             }
             e.refresh_measurement();
+            held.push((ents.len(), on));
             ents.push(EntityType::Dimension(Box::new(Dimension::Linear(e))));
         }
     }
@@ -504,7 +587,16 @@ pub fn emit_to_host(
         }
     }
 
+    let sent = ents.len();
     let handles = host.add_entities(ents);
+    if handles.len() == sent {
+        let dims: Vec<(Handle, Hold)> = held.into_iter().map(|(i, h)| (handles[i], h)).collect();
+        match associate(host, &dims) {
+            Ok(0) => {}
+            Ok(n) => host.push_info(&format!("{tag}{n} quote su {} legate ai muri.", dims.len())),
+            Err(e) => host.push_info(&format!("{tag}Quote non legate ai muri: {e}")),
+        }
+    }
 
     // Report summary to CAD command line
     let muri = out.layer_counts.get("MURI").copied().unwrap_or(sr.solved_segments.len());
@@ -541,6 +633,39 @@ pub fn emit_to_host(
 mod tests {
     use super::*;
     use crate::raster2dxf::{process_bytes, PipelineOptions};
+
+    /// The CAD puts the values over a style and reads the whole back.
+    #[test]
+    fn the_cad_accepts_the_hawke_style() {
+        use codec::tables::DimStyle;
+        for block in [None, Some(Handle::new(0x2A))] {
+            let mut style = serde_json::to_value(DimStyle::new("HAWKE")).unwrap();
+            let patch: serde_json::Value = serde_json::from_str(&hawke_style(block, true)).unwrap();
+            for (k, v) in patch.as_object().unwrap() {
+                assert!(style.get(k).is_some(), "{k}");
+                style[k] = v.clone();
+            }
+            let style: DimStyle = serde_json::from_value(style).unwrap();
+            assert!(style.dimclrd == 256 && style.dimse1 && style.dimtxsty == "ROMANS");
+            match block {
+                Some(b) => assert!(style.dimblk == b && style.dimblk1 == b && style.dimtsz == 0.0),
+                None => assert!(style.dimtsz > 0.0),
+            }
+        }
+    }
+
+    #[test]
+    fn dimensions_hold_on_to_the_walls_they_measure() {
+        let v = |x: f64, y: f64| Vector3::new(x, y, 0.0);
+        // Two faces across the measure, one along it, one far away.
+        let faces = [(v(1.0, 0.0), v(1.0, 3.0)), (v(5.0, 3.0), v(5.0, 0.5)), (v(1.0, 0.0), v(5.0, 0.0)), (v(5.3, 0.0), v(5.3, 3.0))];
+        let h = hold([v(1.03, -1.0), v(4.98, -1.0)], v(3.0, -1.0), false, &faces);
+        assert_eq!(h.held, [true; 2]);
+        assert!(h.ends[0].x == 1.0 && h.ends[0].y == 0.0 && h.ends[1].x == 5.0 && h.ends[1].y == 0.5);
+        // No wall there: it stays where it was read.
+        let h = hold([v(1.0, -1.0), v(3.0, -1.0)], v(2.0, -1.0), false, &faces);
+        assert_eq!((h.held, h.ends[1].x), ([true, false], 3.0));
+    }
 
     /// A room with thick walls and a pavement hatched at 45 degrees beside it.
     #[test]

@@ -392,6 +392,40 @@ pub fn set_aside(segs: &mut [VectorSegment], lines: &[ChainLine], w: usize, h: u
     (count, folds)
 }
 
+/// Drop the strokes of the dimension lines that the drawing has anew: the line
+/// itself, its ticks and what was left of its numbers.
+pub fn rub_out(segs: &mut Vec<VectorSegment>, lines: &[ChainLine], dims: &[DimensionConstraint]) -> usize {
+    let old = segs.len();
+    for l in lines {
+        let on: Vec<[f64; 2]> = dims
+            .iter()
+            .filter(|d| d.enabled && !d.is_outlier)
+            .filter_map(|d| d.p1.zip(d.p2))
+            .map(|(a, b)| if l.upright { [a[1], a[0], b[1], b[0]] } else { [a[0], a[1], b[0], b[1]] })
+            .filter(|e| (e[1] - l.pos).abs() <= 6.0 && (e[3] - l.pos).abs() <= 6.0)
+            .map(|e| [e[0].min(e[2]), e[0].max(e[2])])
+            .collect();
+        if on.is_empty() {
+            continue;
+        }
+        let (lo, hi) = (on.iter().map(|e| e[0]).fold(l.lo, f64::min) - 14.0, on.iter().map(|e| e[1]).fold(l.hi, f64::max) + 14.0);
+        segs.retain(|s| {
+            if !s.enabled || !(s.layer == sheet::LAYER || s.layer == "QUOTE_DISEGNATE") || s.source == "hatch" {
+                return true;
+            }
+            let e = extent(s, l.upright);
+            if e[0] < lo || e[1] > hi {
+                return true;
+            }
+            let (a, b) = (e[2] - l.pos, e[3] - l.pos);
+            let line = a.abs() <= 6.0 && b.abs() <= 6.0;
+            let scrap = s.length_px <= 45.0 && a >= -42.0 && b <= 42.0;
+            !(line || scrap)
+        });
+    }
+    old - segs.len()
+}
+
 /// Mean thickness of a line on the ink, in pixels.
 fn thickness(ink: &GrayImage, s: &VectorSegment) -> f64 {
     let n = (s.length_px as usize / 2).max(1);

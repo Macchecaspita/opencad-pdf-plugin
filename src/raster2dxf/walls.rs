@@ -336,6 +336,9 @@ fn align(b: &mut Vec<Bar>) {
             continue;
         }
         let len: f64 = of.iter().map(|&i| b[i].len()).sum();
+        if len <= 0.0 {
+            continue;
+        }
         let pos = of.iter().map(|&i| b[i].pos * b[i].len()).sum::<f64>() / len;
         for i in of {
             b[i].pos = pos;
@@ -776,7 +779,7 @@ fn arcs(k: &Dark, b: &Band, lo: f64, hi: f64) -> Vec<Leaf> {
 
 /// The leaves of an opening already found, wherever they fit best: the hinge
 /// may stand a little inside it, and the leaf be narrower.
-fn leaves_at(k: &Dark, b: &Band, lo: f64, hi: f64) -> Vec<Leaf> {
+fn leaves_at(k: &Dark, b: &Band, lo: f64, hi: f64, glass: &[f64]) -> Vec<Leaf> {
     let ink = |t: f64, r: f64| {
         (-1..=1).any(|d| (-1..=1).any(|e| {
             let (t, r) = (t.round() + d as f64, r.round() + e as f64);
@@ -788,13 +791,17 @@ fn leaves_at(k: &Dark, b: &Band, lo: f64, hi: f64) -> Vec<Leaf> {
         let mut found: Vec<(f64, Leaf)> = Vec::new();
         for (side, into) in [(lo, 1.0), (hi, -1.0)] {
             let mut best: Option<(f64, Leaf)> = None;
-            for (face, out) in [(b.p, -1.0), (b.q, 1.0), (b.p, 1.0), (b.q, -1.0)] {
+            // The leaves of a window may hang from its glass.
+            let ways = [(b.p, -1.0), (b.q, 1.0), (b.p, 1.0), (b.q, -1.0)].into_iter().chain(glass.iter().flat_map(|g| [(*g, 1.0), (*g, -1.0)]));
+            for (face, out) in ways {
+                let past = if out > 0.0 { b.q - face } else { face - b.p };
                 for shift in -5..=5 {
                     let hinge = side + into * shift as f64 * 2.0;
                     let (from, to) = (wide * part * 0.72, wide * part * 1.2 + 3.0);
                     // Across its own wall, it must come out on the other side.
                     let own = (face == b.p) == (out > 0.0);
-                    let mut r = from.max(10.0).max((b.q - b.p) * if own { 1.8 } else { 0.9 });
+                    let least = if face == b.p || face == b.q { (b.q - b.p) * if own { 1.8 } else { 0.9 } } else { past + 9.0 };
+                    let mut r = from.max(10.0).max(least);
                     while r <= to {
                         let on = |r: f64| {
                             (0..=14)
@@ -1123,7 +1130,26 @@ fn doors(k: &Dark, b: &Band, walls: &[Bar], thin: &[Bar]) -> Vec<(f64, f64)> {
 fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar], pen: f64, moving: &mut Vec<Leaf>) -> Vec<(Kind, Bar)> {
     let mut out = Vec::new();
     let mut worn: Vec<Bar> = Vec::new();
-    for b in bands(walls) {
+    let mut all = bands(walls);
+    // A pane of glass and its sill, drawn thick, are no wall of their own: one
+    // of the two lies inside a longer wall that passes there.
+    let long = |b: &Band| b.parts.iter().map(|p| p.1 - p.0).sum::<f64>();
+    let of: Vec<(bool, f64, f64, f64, f64)> = all.iter().map(|b| (b.up, b.p, b.q, b.parts[0].0, b.parts.last().unwrap().1)).collect();
+    all.retain(|b| {
+        long(b) > 130.0
+            || !of.iter().any(|o| {
+                let edge = ((o.2 - o.1) * 0.22).max(2.6);
+                let (lo, hi) = (b.parts[0].0, b.parts.last().unwrap().1);
+                let within = |f: f64| f > o.1 + edge && f < o.2 - edge;
+                o.0 == b.up
+                    && within(b.p) != within(b.q)
+                    && b.p >= o.1 - 12.0
+                    && b.q <= o.2 + 12.0
+                    && ((o.3 <= lo - 8.0 && o.4 >= lo - 25.0) || (o.4 >= hi + 8.0 && o.3 <= hi + 25.0))
+                    && o.4 - o.3 > long(b) * 2.0
+            })
+    });
+    for b in all {
         let mut cap = caps(k, &b, pen);
         // Dots and scribbles between the faces, not the sides of openings.
         if cap.len() >= 7 && (cap[cap.len() - 1] - cap[0]) / (cap.len() as f64) < 24.0 {
@@ -1237,7 +1263,10 @@ fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar], pen: f64
             // Without its sides, something must be drawn there: two walls that
             // end one before the other are not the sides of a door.
             let sure = arcs(k, &b, lo, hi);
-            let mut turn = leaves_at(k, &b, lo, hi);
+            let mut turn = leaves_at(k, &b, lo, hi, &glass);
+            // A leaf hangs from a side of its opening; what stands in the
+            // middle is the axis.
+            turn.retain(|l| (l.hinge - lo).abs().min((l.hinge - hi).abs()) <= 14.0 && l.r <= hi - lo + 14.0);
             if turn.is_empty() {
                 turn = sure.clone();
             }
@@ -1282,7 +1311,7 @@ fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar], pen: f64
             let bare = glass.is_empty() && cover(thin, b.p, 3.0, lo, hi).max(cover(thin, b.q, 3.0, lo, hi)) < 0.3;
             // The leaves of a window open too, over its glass.
             // One leaf as wide as a person is a door, whatever its sill.
-            let single = turn.len() == 1 && hi - lo >= (b.q - b.p) * 2.2;
+            let single = turn.len() == 1 && (hi - lo >= (b.q - b.p) * 2.2 || turn[0].r >= (hi - lo) * 0.75);
             let pair = (leaf || turn.len() == 2) && !single && !glass.is_empty() && b.q - b.p >= 9.0;
             let kind = if (axis && glass.is_empty()) || bare || (swings && !pair) || (single && turn[0].r >= (b.q - b.p) * 1.6) { Kind::Door } else { Kind::Window };
             moving.extend(turn.into_iter().map(|l| Leaf { kind, ..l }));
@@ -1304,6 +1333,8 @@ fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar], pen: f64
             for f in [b.p, b.q].into_iter().chain(glass) {
                 out.push((kind, Bar { up: b.up, pos: f, lo, hi }));
             }
+            // Nor does anything stand across it.
+            walls.retain(|o| o.up == b.up || o.pos <= lo + 3.0 || o.pos >= hi - 3.0 || o.lo < b.p - 5.0 || o.hi > b.q + 5.0);
             for e in [lo, hi] {
                 walls.retain(|o| !(o.up != b.up && (o.pos - e).abs() <= 4.0 && o.lo >= b.p - 4.0 && o.hi <= b.q + 4.0));
                 walls.push(Bar {
@@ -1942,6 +1973,17 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
             })
         })
     };
+    // Scraps of a leaf: all in the square it sweeps.
+    let swept = |s: &VectorSegment| {
+        leaves.iter().any(|l| {
+            [(s.x1, s.y1), (s.x2, s.y2)].iter().all(|(x, y)| {
+                let (t, r) = if l.up { (*y, *x) } else { (*x, *y) };
+                let (t, r) = ((t - l.hinge) * l.into, (r - l.face) * l.out);
+                let tol = 7.0 * z1;
+                (-tol..=l.r + tol).contains(&t) && (-tol..=l.r + tol).contains(&r)
+            })
+        })
+    };
     // Between the faces of an opening, or just past them: its axis and sill.
     let within = |s: &VectorSegment| {
         found.windows(2).any(|p| {
@@ -1958,7 +2000,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
     let mut out = Vec::new();
     for mut s in segs.drain(..) {
         // Leaves and arcs are drawn anew, whole.
-        if s.enabled && moves(&s) {
+        if s.enabled && (moves(&s) || (s.layer != "SCALE" && swept(&s))) {
             continue;
         }
         if s.enabled && !matches!(s.layer.as_str(), "MURI" | "FINESTRE" | "PORTE") {
@@ -2147,6 +2189,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
             });
         }
     }
+    crate::raster2dxf::joints::close(&mut out, gray, z1);
     *segs = out;
     let faces: Vec<Bar> = found.iter().filter(|f| f.0 == Kind::Wall).map(|f| f.1.clone()).collect();
     let faces: Vec<Bar> = faces.iter().map(|b| Bar { up: b.up, pos: b.pos / z, lo: b.lo / z, hi: b.hi / z }).collect();

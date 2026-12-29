@@ -134,7 +134,8 @@ inserire; di solito vanno bene i valori proposti.
   la catena di fronte o con la scala trovata, i muri vanno sulle misure scritte invece che
   dove cade l'inchiostro. Una catena che non torna non sposta niente.
 - **Layer**: `MURI`, `SCALE`, `FINESTRE`, `PORTE`, `RETINI` (retini a linee oblique, come
-  veri retini del CAD chiusi nel loro contorno), `QUOTE` e `TESTI`, più `CARTIGLIO`
+  veri retini del CAD chiusi nel loro contorno), `ARREDI` (sanitari e arredi), `QUOTE`
+  (legate ai muri che misurano) e `TESTI`, più `CARTIGLIO`
   per la cornice del foglio, il cartiglio e, sulle tavole quotate, titolo e linee di quota
   esterne. La divisione tra
   muri, scale, finestre e porte vale per scansioni e foto; le linee prese direttamente da

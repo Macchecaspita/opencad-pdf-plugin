@@ -11,11 +11,14 @@ pub mod blocks;
 pub mod cad_emit;
 pub mod chains;
 pub mod classifier;
+pub mod furniture;
 pub mod hatch;
+pub mod joints;
 pub mod level;
 pub mod measures;
 pub mod oblique;
 pub mod ocr_text;
+pub mod pillars;
 pub mod preprocess;
 pub mod refiner;
 pub mod reread;
@@ -393,6 +396,10 @@ pub fn process_bytes(
             doc.gray = outlined;
             ai_summary.push("Muri pieni in nero letti dal loro contorno".to_string());
         }
+        let boxes = pillars::clear(&mut doc.gray);
+        if !boxes.is_empty() {
+            ai_summary.push(format!("{} pilastri e canne fumarie senza il segno interno", boxes.len()));
+        }
     }
 
     let (mut segments, mut circles, used_mode) = vectorizer::vectorize_document(
@@ -504,7 +511,7 @@ pub fn process_bytes(
         dimensions = solver::link_dimensions_to_segments(&dimensions, &segments, false, None);
     }
     let recount = |segments: &[VectorSegment], counts: &mut BTreeMap<String, usize>| {
-        for layer in ["MURI", "SCALE", "FINESTRE", "PORTE", sheet::LAYER] {
+        for layer in ["MURI", "SCALE", "FINESTRE", "PORTE", furniture::LAYER, sheet::LAYER] {
             counts.insert(layer.to_string(), segments.iter().filter(|s| s.enabled && s.layer == layer).count());
         }
     };
@@ -591,6 +598,7 @@ pub fn process_bytes(
                 let (reread, measured) =
                     reread::complete(&doc.gray, &ink, reader, &found, &segments, &folds, &mut dimensions, &mut texts);
                 ai_summary.push(format!("{reread} quote rilette sulle tacche, {measured} non leggibili e misurate (segnate ~)"));
+                chains::rub_out(&mut segments, &found.lines, &dimensions);
                 if aside > 0 {
                     ai_summary.push(format!("{aside} linee di quota, titolo e pieghe sul layer CARTIGLIO"));
                 }
@@ -630,6 +638,13 @@ pub fn process_bytes(
         }
         found
     };
+    if rebuilt || thickness.is_some() {
+        let n = furniture::collect(&mut segments, &circles, &doc.gray, &words);
+        if n > 0 {
+            ai_summary.push(format!("{n} arredi e sanitari sul layer {}", furniture::LAYER));
+        }
+        recount(&segments, &mut layer_counts);
+    }
     // The measures written on the sheet, where they add up, go before the ink.
     if let (Some(source), Some(m_per_px), true) = (&mut agreed, solve_cfg.manual_scale_m_per_px, solve_cfg.rectify_geometry) {
         if let Some(r) = measures::settle(&mut segments, &mut circles, &mut dimensions, &mut texts, &mut hatches, m_per_px) {

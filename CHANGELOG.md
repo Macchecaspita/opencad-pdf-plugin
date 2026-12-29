@@ -17,6 +17,20 @@ del rilascio.
 - **Raster2DXF Metrico**: porte e finestre riconosciute sulle scansioni a due penne sono
   blocchi (`PORTA_80`, `FINESTRA_120`…). Quelle uguali usano lo stesso blocco, anche se
   girate o specchiate.
+- **Raster2DXF Metrico**: sanitari e arredi vanno interi sul nuovo layer `ARREDI`.
+- **Raster2DXF Metrico**: le quote sono legate ai muri che misurano, dove il muro è stato
+  trovato: spostando il muro la quota lo segue.
+
+### Corretto
+
+- **Raster2DXF Metrico**: lo stile `HAWKE` veniva creato senza la sua tacca. Ora ha il
+  blocco `BLK1`, anche nei disegni dove lo stile c'era già ma incompleto.
+- **Raster2DXF Metrico**: sotto le quote non restano più le linee, le tacche e i pezzi di
+  numero della scansione.
+- **Raster2DXF Metrico**: pilastri e canne fumarie restano riquadri puliti, senza la croce
+  o la diagonale interna, che faceva sbagliare anche le finestre accanto.
+- **Raster2DXF Metrico**: le facce dei muri interrotte vengono unite e gli angoli chiusi.
+- **Raster2DXF Metrico**: riconosciute le finestre a due ante incernierate sul vetro.
 
 ### Modificato
 
