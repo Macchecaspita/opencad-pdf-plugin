@@ -75,7 +75,8 @@ struct Track {
     pts: Vec<(usize, f64, f64)>,
 } // t, pos, weight
 
-fn tracks(k: &Dark, up: bool) -> Vec<Track> {
+/// `widest`: strokes wider than this are filled areas.
+fn tracks(k: &Dark, up: bool, widest: usize) -> Vec<Track> {
     let (nt, nr) = k.dims(up);
     let mut live: Vec<Track> = Vec::new();
     let mut done = Vec::new();
@@ -91,7 +92,7 @@ fn tracks(k: &Dark, up: bool) -> Vec<Track> {
             while r < nr && k.at(up, t, r) >= INK {
                 r += 1;
             }
-            if r - a <= 7 {
+            if r - a <= widest {
                 let (mut m, mut c) = (0.0, 0.0);
                 for q in a.saturating_sub(1)..=r {
                     let v = k.at(up, t, q) as f64;
@@ -130,6 +131,11 @@ fn tracks(k: &Dark, up: bool) -> Vec<Track> {
         done.extend(end.into_iter().filter(|x| x.pts.len() >= 8));
     }
     done.extend(live.into_iter().filter(|x| x.pts.len() >= 8));
+    // Slanted lines, hatches above all, say nothing of the pen of the walls.
+    done.retain(|t| {
+        let (a, b) = (t.pts[0], t.pts[t.pts.len() - 1]);
+        t.pts.len() < 20 || (b.1 - a.1).abs() <= (b.0 - a.0) as f64 * 0.2
+    });
     done
 }
 /// A straight line along the sheet: `pos` across, `lo..hi` along.
@@ -223,8 +229,8 @@ fn two_pens(k: &Dark, all: &[Track]) -> Option<Cuts> {
     Some(match (one[0].cut, one[1].cut) {
         (Some(a), Some(b)) => [(a, 1.0), (b, 1.0)],
         // One pen only in a direction, and it is the thick one.
-        (Some(a), None) if one[1].thin >= a => [(a, 1.0); 2],
-        (None, Some(b)) if one[0].thin >= b => [(b, 1.0); 2],
+        (Some(a), None) if one[1].thin >= a => [(a, 1.0), (a, FADED)],
+        (None, Some(b)) if one[0].thin >= b => [(b, FADED), (b, 1.0)],
         (Some(a), None) => [(a, 1.0), (a * one[1].thin / one[0].thin, FADED)],
         (None, Some(b)) => [(b * one[0].thin / one[1].thin, FADED), (b, 1.0)],
         (None, None) => [(pens(k, all, None)?.cut?, 1.0); 2],
@@ -233,7 +239,8 @@ fn two_pens(k: &Dark, all: &[Track]) -> Option<Cuts> {
 /// In a direction that came out paler, thick strokes thin out here and there.
 const FADED: f64 = 0.8;
 
-fn bars(all: &[Track], cuts: Cuts, heavy: bool) -> Vec<Bar> {
+/// Straight strokes, thick or thin, `z` times smaller than on the sheet.
+fn bars(all: &[Track], cuts: Cuts, heavy: bool, z: f64) -> Vec<Bar> {
     let mut out = Vec::new();
     for t in all {
         let m = smooth(t);
@@ -257,7 +264,7 @@ fn bars(all: &[Track], cuts: Cuts, heavy: bool) -> Vec<Bar> {
         let mut joined: Vec<(usize, usize, bool)> = Vec::new();
         for (k, r) in runs.iter().enumerate() {
             let mut r = *r;
-            if k > 0 && k + 1 < runs.len() && r.1 - r.0 < if r.2 { 8 } else { 10 } {
+            if k > 0 && k + 1 < runs.len() && ((r.1 - r.0) as f64) < z * if r.2 { 8.0 } else { 10.0 } {
                 r.2 = !r.2;
             }
             match joined.last_mut() {
@@ -268,7 +275,7 @@ fn bars(all: &[Track], cuts: Cuts, heavy: bool) -> Vec<Bar> {
         for (a, b, on) in joined {
             let p = &t.pts[a..=b];
             let (lo, hi) = (p[0].0 as f64, p[p.len() - 1].0 as f64);
-            if on != heavy || hi - lo < 6.0 {
+            if on != heavy || hi - lo < 6.0 * z {
                 continue;
             }
             let q = (p.len() / 4).max(1);
@@ -278,9 +285,9 @@ fn bars(all: &[Track], cuts: Cuts, heavy: bool) -> Vec<Bar> {
             }
             out.push(Bar {
                 up: t.up,
-                pos: median(p.iter().map(|x| x.1).collect()),
-                lo,
-                hi,
+                pos: median(p.iter().map(|x| x.1).collect()) / z,
+                lo: lo / z,
+                hi: hi / z,
             });
         }
     }
@@ -417,8 +424,8 @@ fn drop_dashes(b: &mut Vec<Bar>) {
                 !b.iter().any(|o| {
                     o.up == b[j].up
                         && (5.5..=30.0).contains(&(o.pos - b[j].pos).abs())
-                        && (o.lo - b[j].lo).abs() <= 12.0
-                        && (o.hi - b[j].hi).abs() <= 12.0
+                        && o.len() <= b[j].len().max(12.0) * 2.2
+                        && o.hi.min(b[j].hi) - o.lo.max(b[j].lo) >= b[j].len() * 0.7
                 })
             };
             if run.len() >= 4 && b[run[run.len() - 1]].hi - b[run[0]].lo >= 180.0 && run.iter().filter(alone).count() * 3 >= run.len() * 2 {
@@ -525,7 +532,19 @@ fn bands(walls: &[Bar]) -> Vec<Band> {
     // Thicknesses met often are walls: a face and its glass are closer, but
     // for a short way.
     let some: Vec<(f64, f64)> = body.iter().map(|b| (b.2 - b.1, b.4 - b.3)).collect();
-    body.retain(|b| usual(&some, b.2 - b.1));
+    // A single partition is seldom met, but nothing else runs beside it.
+    let alone = |b: &(bool, f64, f64, f64, f64)| {
+        b.4 - b.3 >= (b.2 - b.1) * 4.0
+            && !walls.iter().any(|w| {
+                w.up == b.0
+                    && w.pos > b.2 - 32.0
+                    && w.pos < b.1 + 32.0
+                    && (w.pos - b.1).abs() > 3.5
+                    && (w.pos - b.2).abs() > 3.5
+                    && w.hi.min(b.4) - w.lo.max(b.3) > (b.4 - b.3) * 0.3
+            })
+    };
+    body.retain(|b| usual(&some, b.2 - b.1) || alone(b));
     body.sort_by(|a, b| a.3.total_cmp(&b.3));
     let mut out: Vec<Band> = Vec::new();
     for b in body {
@@ -546,7 +565,7 @@ fn bands(walls: &[Bar]) -> Vec<Band> {
 }
 
 /// Thick strokes across a wall, from face to face: the sides of an opening.
-fn caps(k: &Dark, b: &Band) -> Vec<f64> {
+fn caps(k: &Dark, b: &Band, pen: f64) -> Vec<f64> {
     let (nt, _) = k.dims(b.up);
     let lo = (b.parts[0].0 - 130.0).max(3.0) as usize;
     let hi = ((b.parts.last().unwrap().1 + 130.0) as usize).min(nt.saturating_sub(4));
@@ -567,25 +586,177 @@ fn caps(k: &Dark, b: &Band) -> Vec<f64> {
         let weight: f64 = (a - 1..=t).map(|t| dark(t, r0, r1)).sum();
         let mid = (a + t - 1) / 2;
         let far = (b.p as usize).saturating_sub(12);
-        let out_side = dark(mid, far, far + 4).max(dark(mid, b.q as usize + 8, b.q as usize + 12));
-        if t - a <= 7 && weight >= 1.7 && least(mid.saturating_sub(1)).max(least(mid)) > 0.3 && out_side < 0.4 {
+        // The leaf of a door starts from its side, thin; a wall that goes on
+        // is thick, and an axis goes on both ways.
+        let past = [(far, far + 4), (b.q as usize + 8, b.q as usize + 12)];
+        let both = past.iter().all(|r| dark(mid, r.0, r.1) >= 0.4);
+        let goes_on = both || past.iter().any(|r| (a - 1..=t).map(|t| dark(t, r.0, r.1)).sum::<f64>() >= pen);
+        if t - a <= 7 && weight >= pen && least(mid.saturating_sub(1)).max(least(mid)) > 0.3 && !goes_on {
             out.push((a..t).map(|t| t as f64 * dark(t, r0, r1)).sum::<f64>() / (a..t).map(|t| dark(t, r0, r1)).sum::<f64>());
         }
     }
     out
 }
 
+/// The quarter circle drawn by a door as it opens: one leaf as wide as the
+/// opening, or two half as wide.
+fn swing(k: &Dark, b: &Band, lo: f64, hi: f64) -> bool {
+    let ink = |t: f64, r: f64| {
+        (-1..=1).any(|d| (-1..=1).any(|e| {
+            let (t, r) = (t.round() + d as f64, r.round() + e as f64);
+            t >= 0.0 && r >= 0.0 && k.at(b.up, t as usize, r as usize) >= 0.3
+        }))
+    };
+    let wide = hi - lo;
+    [1.0, 0.5].iter().any(|leaf| {
+        [(lo, 1.0), (hi, -1.0)].iter().filter(|(hinge, into)| {
+            [(b.p, -1.0), (b.q, 1.0), (b.p, 1.0), (b.q, -1.0)].iter().any(|(face, out)| {
+                (-3..=4).any(|grow| {
+                    let r = wide * leaf + grow as f64 * 1.5;
+                    let on = |r: f64| {
+                        (0..=14)
+                            .filter(|i| {
+                                let (s, c) = (12.0 + *i as f64 * 66.0 / 14.0).to_radians().sin_cos();
+                                ink(hinge + into * r * c, face + out * r * s)
+                            })
+                            .count()
+                    };
+                    // Not in the middle of a hatch, where there is ink all over.
+                    // And the leaf itself, open.
+                    let leaf = || {
+                        (-3..=5).any(|o| {
+                            (0..=12).filter(|i| ink(hinge + into * o as f64, face + out * r * (0.15 + *i as f64 * 0.06))).count() >= 11
+                        })
+                    };
+                    r >= 10.0 && on(r) >= 12 && on(r - 5.0) + on(r + 5.0) <= 11 && leaf()
+                })
+            })
+        }).count() >= if *leaf < 1.0 { 2 } else { 1 }
+    })
+}
+
+/// Doors along a wall by their leaf alone: an open leaf square to the wall and
+/// the quarter circle from its tip to the other side, `(lo, hi)` each.
+fn doors(k: &Dark, b: &Band, walls: &[Bar], thin: &[Bar]) -> Vec<(f64, f64)> {
+    let ink = |t: f64, r: f64, wide: i32| {
+        (-wide..=wide).any(|d| {
+            (-wide..=wide).any(|e| {
+                let (t, r) = (t.round() + d as f64, r.round() + e as f64);
+                t >= 0.0 && r >= 0.0 && k.at(b.up, t as usize, r as usize) >= 0.3
+            })
+        })
+    };
+    let (from, to) = (b.parts[0].0 - 80.0, b.parts.last().unwrap().1 + 80.0);
+    let mut found: Vec<(f64, f64, f64)> = Vec::new();
+    for (face, out) in [(b.p, -1.0), (b.q, 1.0)] {
+        // The leaf: ink all the way out from the wall.
+        let mut hinge = from.max(1.0);
+        while hinge <= to {
+            let at = |d: f64| ink(hinge, face + out * d, 0);
+            let mut long = 3.0;
+            while long < 80.0 && (at(long) || at(long + 1.0) || at(long + 2.0)) {
+                long += 1.0;
+            }
+            if (14.0..80.0).contains(&long) {
+                for into in [1.0, -1.0] {
+                    for grow in -3..=2 {
+                        let r = long + grow as f64;
+                        let on = |r: f64| {
+                            (1..=15)
+                                .filter(|i| {
+                                    let (s, c) = (*i as f64 * 5.5).to_radians().sin_cos();
+                                    ink(hinge + into * r * c, face + out * r * s, 1)
+                                })
+                                .count()
+                        };
+                        // Nothing but the leaf and the axis inside the arc.
+                        let clear = on(r * 0.8) + on(r * 0.62);
+                        let n = on(r);
+                        if n < 14 || clear > 11 || on(r + 5.0) > 7 {
+                            continue;
+                        }
+                        let (lo, hi) = (hinge.min(hinge + into * r), hinge.max(hinge + into * r));
+                        // A wall stands on both sides, thick on one at least.
+                        let runs = |set: &[Bar], a: f64, z: f64| {
+                            [b.p, b.q].iter().map(|f| cover(set, b.up, *f, 3.0, a, z)).fold(0.0, f64::max)
+                        };
+                        let side = |a: f64, z: f64| (runs(walls, a, z), runs(walls, a, z).max(runs(thin, a, z)));
+                        let (l, m) = (side(lo - 12.0, lo - 2.0), side(hi + 2.0, hi + 12.0));
+                        if l.0.max(m.0) >= 0.6 && l.1.min(m.1) >= 0.5 {
+                            found.push((n as f64 - clear as f64 * 0.3, lo, hi));
+                        }
+                    }
+                }
+            }
+            hinge += 1.0;
+        }
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (_, lo, hi) in found {
+        if out.iter().all(|o| hi < o.0 + 4.0 || lo > o.1 - 4.0) {
+            out.push((lo, hi));
+        }
+    }
+    // Two leaves that meet belong to one opening.
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut one: Vec<(f64, f64)> = Vec::new();
+    for d in out {
+        match one.last_mut() {
+            Some(l) if d.0 - l.1 <= 9.0 => l.1 = d.1,
+            _ => one.push(d),
+        }
+    }
+    one
+}
 /// Windows and doors: the stretches of a wall between two strokes across it
 /// where a face is missing or thin. Thick lines drawn there leave the walls.
-fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar]) -> Vec<(Kind, Bar)> {
+fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar], pen: f64) -> Vec<(Kind, Bar)> {
     let mut out = Vec::new();
+    let mut worn: Vec<Bar> = Vec::new();
     for b in bands(walls) {
-        let cap = caps(k, &b);
+        let mut cap = caps(k, &b, pen);
+        // Dots and scribbles between the faces, not the sides of openings.
+        if cap.len() >= 7 && (cap[cap.len() - 1] - cap[0]) / (cap.len() as f64) < 24.0 {
+            cap.clear();
+        }
         let mut cuts: Vec<(f64, bool)> = cap.iter().map(|c| (*c, true)).collect();
         for e in b.parts.iter().flat_map(|p| [p.0, p.1]) {
             if !cap.iter().any(|c| (c - e).abs() <= 6.0) {
                 cuts.push((e, false));
             }
+        }
+        // What is this close to a face is the face itself, not quite level.
+        let edge = ((b.q - b.p) * 0.22).max(2.6);
+        // A pane of glass starts and ends with its window.
+        for o in thin.iter().chain(walls.iter()).filter(|o| {
+            o.up == b.up && o.pos > b.p + 2.6 && o.pos < b.q - 2.6 && (15.0..=130.0).contains(&o.len())
+        }) {
+            let inside = b.parts[0].0 - 6.0 <= o.lo && o.hi <= b.parts.last().unwrap().1 + 6.0;
+            // Its sides are drawn already.
+            let mid = (o.lo + o.hi) * 0.5;
+            let before = cap.iter().copied().filter(|c| *c <= mid).fold(f64::MIN, f64::max);
+            let after = cap.iter().copied().filter(|c| *c > mid).fold(f64::MAX, f64::min);
+            if inside && o.pos - b.p >= edge && b.q - o.pos >= edge && after - before > 130.0 {
+                for e in [o.lo, o.hi] {
+                    match cuts.iter_mut().find(|c| (c.0 - e).abs() <= 6.0) {
+                        Some(c) => c.1 = true,
+                        None => cuts.push((e, true)),
+                    }
+                }
+            }
+        }
+        // Dots and scribbles again.
+        let sure = cuts.iter().filter(|c| c.1).count();
+        let ends = cuts.iter().fold((f64::MAX, f64::MIN), |e, c| (e.0.min(c.0), e.1.max(c.0)));
+        if sure >= 9 && (ends.1 - ends.0) / (sure as f64) < 28.0 {
+            cuts.retain(|c| !c.1);
+        }
+        // Doors drawn on a wall whose faces go on, seen by their leaf.
+        let leaves = doors(k, &b, walls, thin);
+        for d in &leaves {
+            cuts.retain(|c| c.0 < d.0 - 6.0 || c.0 > d.1 + 6.0);
+            cuts.extend([(d.0, true), (d.1, true)]);
         }
         cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (first, last) = (b.parts[0].0 - 6.0, b.parts.last().unwrap().1 + 6.0);
@@ -605,14 +776,17 @@ fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar]) -> Vec<(
             let mut glass: Vec<f64> = thin
                 .iter()
                 .chain(walls.iter())
-                .filter(|o| o.up == b.up && o.pos > b.p + 2.6 && o.pos < b.q - 2.6 && o.hi.min(hi) - o.lo.max(lo) > (hi - lo) * 0.3)
+                .filter(|o| o.up == b.up && o.pos > b.p + edge && o.pos < b.q - edge && o.hi.min(hi) - o.lo.max(lo) > (hi - lo) * 0.3)
                 .map(|o| o.pos)
                 .collect();
             glass.sort_by(f64::total_cmp);
             glass.dedup_by(|x, y| (*x - *y).abs() < 2.0);
             glass.retain(|g| cover(thin, *g, 2.0, lo, hi) + cover(walls, *g, 2.0, lo, hi) >= 0.6);
             let inside = lo >= first && hi <= last;
-            let open = if c0 && c1 {
+            let leaf = leaves.contains(&(lo, hi));
+            let open = if leaf {
+                true
+            } else if c0 && c1 {
                 faces[0].min(faces[1]) < 0.55 || !glass.is_empty()
             } else {
                 inside && faces[0].max(faces[1]) < 0.45
@@ -622,7 +796,8 @@ fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar]) -> Vec<(
             }
             // Without its sides, something must be drawn there: two walls that
             // end one before the other are not the sides of a door.
-            if !(c0 && c1) && glass.is_empty() && cover(thin, b.p, 5.0, lo, hi).max(cover(thin, b.q, 5.0, lo, hi)) < 0.4 {
+            let swings = leaf || swing(k, &b, lo, hi);
+            if !swings && !(c0 && c1) && glass.is_empty() && cover(thin, b.p, 5.0, lo, hi).max(cover(thin, b.q, 5.0, lo, hi)) < 0.4 {
                 continue;
             }
             if !inside && glass.is_empty() && cover(thin, b.p, 5.0, lo, hi).max(cover(thin, b.q, 5.0, lo, hi)) < 0.5 {
@@ -638,6 +813,25 @@ fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar]) -> Vec<(
             if met || twice {
                 continue;
             }
+            // A wall goes on past each side, or another one stands there:
+            // the leaf of a door has two faces too, but ends in the open.
+            let held = |e: f64, side: f64| {
+                b.parts.iter().any(|p| if side > 0.0 { p.1 >= e + 5.0 } else { p.0 <= e - 5.0 })
+                    || walls.iter().any(|o| {
+                        o.up != b.up && (o.pos - e).abs() <= 7.0 && o.len() >= b.q - b.p + 8.0 && o.lo <= b.q + 3.0 && o.hi >= b.p - 3.0
+                    })
+            };
+            if !leaf && (!held(lo, -1.0) || !held(hi, 1.0)) {
+                continue;
+            }
+            // Both faces go on, only paler: worn ink.
+            let drawn = |f: f64| cover(thin, f, 3.0, lo, hi) + cover(walls, f, 3.0, lo, hi);
+            if !(c0 && c1) && glass.is_empty() && drawn(b.p).min(drawn(b.q)) >= 0.8 && !swings {
+                for f in [b.p, b.q] {
+                    worn.push(Bar { up: b.up, pos: f, lo: lo - 1.0, hi: hi + 1.0 });
+                }
+                continue;
+            }
             // The axis of a door crosses it and goes on past both faces.
             let axis = {
                 let (m, r) = ((lo + hi) * 0.5, (hi - lo) * 0.2);
@@ -651,7 +845,10 @@ fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar]) -> Vec<(
                     x.min(y) >= 3 && x + y >= 10
                 }) || axes.iter().any(|o| o.up != b.up && (o.pos - m).abs() <= r && o.lo <= b.p + 2.0 && o.hi >= b.q - 2.0)
             };
-            let kind = if axis && glass.is_empty() { Kind::Door } else { Kind::Window };
+            let bare = glass.is_empty() && cover(thin, b.p, 3.0, lo, hi).max(cover(thin, b.q, 3.0, lo, hi)) < 0.3;
+            // The leaves of a window open too, over its glass.
+            let pair = leaf && !glass.is_empty() && b.q - b.p >= 9.0;
+            let kind = if (axis && glass.is_empty()) || bare || (swings && !pair) { Kind::Door } else { Kind::Window };
             // Take the thick lines out of the opening.
             let mut left = Vec::new();
             for o in walls.drain(..) {
@@ -691,6 +888,10 @@ fn openings(k: &Dark, walls: &mut Vec<Bar>, thin: &[Bar], axes: &[Bar]) -> Vec<(
             }
         }
     }
+    if !worn.is_empty() {
+        walls.extend(worn);
+        align(walls);
+    }
     out
 }
 
@@ -714,7 +915,14 @@ fn drop_strays(b: &mut Vec<Bar>, holes: &[(Kind, Bar)]) {
                     && o.hi.min(x.hi) - o.lo.max(x.lo) >= x.len() * 0.6
                     && o.len() >= x.len() * 0.6
             });
-            (joined(x.lo) && joined(x.hi)) || twin
+            // A comb of strokes comes from dots along a line.
+            let comb = x.len() <= 25.0
+                && old
+                    .iter()
+                    .filter(|o| o.up == x.up && o.len() <= 25.0 && (o.pos - x.pos).abs() <= 40.0 && o.hi.min(x.hi) - o.lo.max(x.lo) >= x.len().min(o.len()) * 0.4)
+                    .count()
+                    >= 6;
+            (joined(x.lo) && joined(x.hi)) || (twin && !comb)
         });
         if b.len() == old.len() {
             break;
@@ -729,9 +937,20 @@ fn sound(b: Vec<Bar>, holes: &mut Vec<(Kind, Bar)>) -> Vec<Bar> {
     b.extend(holes.iter().map(|h| h.1.clone()));
     let n = b.len();
     let ends = |x: &Bar| [(x.lo, x.pos), (x.hi, x.pos)];
+    let mut some = Vec::new();
+    for x in &b[..real] {
+        for y in &b[..real] {
+            let over = x.hi.min(y.hi) - x.lo.max(y.lo);
+            if x.up == y.up && (5.5..=26.0).contains(&(y.pos - x.pos)) && over >= 5.0 {
+                some.push((y.pos - x.pos, over));
+            }
+        }
+    }
     let touch = |x: &Bar, y: &Bar| -> bool {
         if x.up == y.up {
-            return false;
+            // The two faces of a wall hold together.
+            let (d, over) = ((x.pos - y.pos).abs(), x.hi.min(y.hi) - x.lo.max(y.lo));
+            return (5.5..=26.0).contains(&d) && over >= 40.0 && usual(&some, d);
         }
         y.pos >= x.lo - 1.5 && y.pos <= x.hi + 1.5 && x.pos >= y.lo - 1.5 && x.pos <= y.hi + 1.5
     };
@@ -818,9 +1037,89 @@ fn sound(b: Vec<Bar>, holes: &mut Vec<(Kind, Bar)>) -> Vec<Bar> {
     b.into_iter().zip(keep).filter(|x| x.1).map(|x| x.0).collect()
 }
 
-fn build(k: &Dark, axes: &[Bar], texts: &[[f64; 4]]) -> Option<(Cuts, Vec<(Kind, Bar)>)> {
-    let mut all = tracks(k, false);
-    all.extend(tracks(k, true));
+/// How many times larger than usual the walls of this sheet are drawn. The
+/// steps that follow expect them some 6 to 26 pixels thick.
+fn size(walls: &[Bar]) -> f64 {
+    // From each thick line to the next one beside it: `(distance, length)`.
+    let mut by: Vec<(f64, f64)> = Vec::new();
+    for x in walls.iter().filter(|x| x.len() >= 20.0) {
+        let next = walls
+            .iter()
+            .filter(|y| y.up == x.up && y.pos - x.pos > 4.0 && y.hi.min(x.hi) - y.lo.max(x.lo) >= (y.pos - x.pos) * 1.2)
+            .min_by(|a, b| a.pos.total_cmp(&b.pos));
+        if let Some(y) = next {
+            by.push((y.pos - x.pos, y.hi.min(x.hi) - y.lo.max(x.lo)));
+        }
+    }
+    let near = |d: f64| by.iter().filter(|b| (b.0 / d - 1.0).abs() <= 0.12).map(|b| b.1).sum::<f64>();
+    let most = by.iter().filter(|b| b.0 <= 160.0).map(|b| near(b.0)).fold(0.0, f64::max);
+    let common = |b: &&(f64, f64)| near(b.0) >= most * 0.3;
+    let Some(least) = by.iter().filter(common).map(|b| b.0).min_by(f64::total_cmp) else {
+        return 1.0;
+    };
+    // A house may have few partitions: long and alone, they count all the same.
+    let most_common = by.iter().filter(common).map(|b| b.0).fold(least, f64::max);
+    let least = by
+        .iter()
+        .filter(|b| b.0 >= most_common / 3.6 && b.1 >= b.0 * 5.0 && near(b.0) >= most * 0.1)
+        .map(|b| b.0)
+        .fold(least, f64::min);
+    // Outer walls are up to some three times as thick as the partitions.
+    let top = by.iter().filter(common).map(|b| b.0).filter(|d| *d <= least * 3.6).fold(least, f64::max);
+    let mid = (least * top).sqrt();
+    if (8.0..=17.0).contains(&mid) && least >= 6.0 && top <= 25.0 {
+        1.0
+    } else {
+        (mid / 12.0).clamp(0.4, 12.0)
+    }
+}
+
+/// The sheet `z` times smaller, each pixel the mean of those it covers.
+fn shrink(g: &GrayImage, z: f64) -> GrayImage {
+    let (w, h) = ((g.w as f64 / z).ceil() as usize, (g.h as f64 / z).ceil() as usize);
+    let mut out = GrayImage::new(w, h, 255);
+    let of = |i: usize, n: usize| {
+        let a = ((i as f64 * z).round() as usize).min(n - 1);
+        (a, (((i + 1) as f64 * z).round() as usize).clamp(a + 1, n))
+    };
+    for y in 0..h {
+        let (y0, y1) = of(y, g.h);
+        for x in 0..w {
+            let (x0, x1) = of(x, g.w);
+            let mut sum = 0usize;
+            for v in y0..y1 {
+                for u in x0..x1 {
+                    sum += g.get(u, v) as usize;
+                }
+            }
+            out.set(x, y, (sum / ((y1 - y0) * (x1 - x0))) as u8);
+        }
+    }
+    out
+}
+
+/// Walls and openings found, the parting weights and the size of the sheet.
+type Built = (Cuts, f64, Vec<(Kind, Bar)>);
+
+fn build(gray: &GrayImage, k: &Dark, axes: &[Bar], texts: &[[f64; 4]]) -> Option<Built> {
+    // As wide as the pens of this sheet: a small filled square is no stroke.
+    let wide = [tracks(k, false, 18), tracks(k, true, 18)].concat();
+    let widest = two_pens(k, &wide).map_or(7, |cuts| {
+        let cut = cuts[0].0.max(cuts[1].0);
+        let thick: Vec<f64> = wide
+            .iter()
+            .filter(|t| t.pts.len() >= 30)
+            .map(|t| median(t.pts.iter().map(|p| p.2).collect()))
+            .filter(|m| *m >= cut)
+            .collect();
+        if thick.is_empty() { 7 } else { ((median(thick) * 1.7) as usize).clamp(7, 18) }
+    });
+    build_with(gray, k, axes, texts, widest).or_else(|| build_with(gray, k, axes, texts, if widest > 7 { 7 } else { 18 }))
+}
+
+fn build_with(gray: &GrayImage, k: &Dark, axes: &[Bar], texts: &[[f64; 4]], widest: usize) -> Option<Built> {
+    let mut all = tracks(k, false, widest);
+    all.extend(tracks(k, true, widest));
     // Letters are made of strokes too.
     all.retain(|t| {
         let (a, b, r) = (t.pts[0].0 as f64, t.pts[t.pts.len() - 1].0 as f64, t.pts[t.pts.len() / 2].1);
@@ -830,15 +1129,26 @@ fn build(k: &Dark, axes: &[Bar], texts: &[[f64; 4]]) -> Option<(Cuts, Vec<(Kind,
         })
     });
     let cut = two_pens(k, &all)?;
-    let mut walls = bars(&all, cut, true);
-    let thin = bars(&all, cut, false);
+    let z = size(&bars(&all, cut, true, 1.0));
+    let mut walls = bars(&all, cut, true, z);
+    let thin = bars(&all, cut, false, z);
+    let small;
+    let k = if z == 1.0 {
+        k
+    } else {
+        small = Dark::new(&shrink(gray, z));
+        &small
+    };
+    let axes: Vec<Bar> = axes.iter().map(|b| Bar { up: b.up, pos: b.pos / z, lo: b.lo / z, hi: b.hi / z }).collect();
+    // A side of an opening is drawn with the pen of the walls.
+    let pen = (cut[0].0.min(cut[1].0) / z * 0.9).min(1.7);
     drop_dashes(&mut walls);
     align(&mut walls);
     mend(&mut walls, &thin, &cut);
     align(&mut walls);
     corners(&mut walls);
     walls.retain(|b| b.len() >= 4.0);
-    let mut holes = openings(k, &mut walls, &thin, axes);
+    let mut holes = openings(k, &mut walls, &thin, &axes, pen);
     drop_strays(&mut walls, &holes);
     let walls = sound(walls, &mut holes);
     let mut out: Vec<(Kind, Bar)> = walls.into_iter().map(|b| (Kind::Wall, b)).collect();
@@ -846,18 +1156,22 @@ fn build(k: &Dark, axes: &[Bar], texts: &[[f64; 4]]) -> Option<(Cuts, Vec<(Kind,
         return None;
     }
     out.extend(holes);
-    Some((cut, out))
+    for (_, b) in &mut out {
+        (b.pos, b.lo, b.hi) = (b.pos * z, b.lo * z, b.hi * z);
+    }
+    Some((cut, z, out))
 }
 
 /// Weight of the ink across a line, pixel by pixel along it.
-fn weights(k: &Dark, s: &VectorSegment) -> Vec<f64> {
+fn weights(k: &Dark, s: &VectorSegment, z: f64) -> Vec<f64> {
     let n = s.length_px.ceil().max(1.0) as usize;
     let (ux, uy) = ((s.x2 - s.x1) / s.length_px, (s.y2 - s.y1) / s.length_px);
     let raw: Vec<f64> = (0..=n)
         .map(|i| {
             let f = i as f64 / n as f64;
             let (x, y) = (s.x1 + (s.x2 - s.x1) * f, s.y1 + (s.y2 - s.y1) * f);
-            (-6..=6)
+            let far = (6.0 * z) as i32;
+            (-far..=far)
                 .map(|d| {
                     let d = d as f64 * 0.5;
                     k.at(
@@ -883,7 +1197,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
     // Lines already found across a wall may be the axis of a door.
     let axes: Vec<Bar> = segs
         .iter()
-        .filter(|s| s.enabled && s.length_px <= 120.0)
+        .filter(|s| s.enabled && s.length_px <= 400.0)
         .filter_map(|s| {
             let up = angle_diff_deg(s.angle_deg, 90.0) <= 8.0;
             if !up && angle_diff_deg(s.angle_deg, 0.0) > 8.0 {
@@ -893,7 +1207,8 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
             Some(Bar { up, pos, lo: a.min(b), hi: a.max(b) })
         })
         .collect();
-    let (cuts, found) = build(&k, &axes, texts)?;
+    let (cuts, z, found) = build(gray, &k, &axes, texts)?;
+    let z1 = z.max(1.0);
     let cut = (cuts[0].0 * cuts[1].0).sqrt();
     let near = |x: f64, y: f64, tol: f64, up: Option<bool>| {
         found.iter().any(|(_, b)| {
@@ -948,7 +1263,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
         leaning.iter().any(|o| {
             let (dx, dy) = ((o.x1 + o.x2 - s.x1 - s.x2) * 0.5, (o.y1 + o.y2 - s.y1 - s.y2) * 0.5);
             angle_diff_deg(o.angle_deg, s.angle_deg) <= 8.0
-                && (5.0..=32.0).contains(&(dx * a.sin() - dy * a.cos()).abs())
+                && (5.0 * z..=32.0 * z).contains(&(dx * a.sin() - dy * a.cos()).abs())
                 && (dx * a.cos() + dy * a.sin()).abs() <= (s.length_px + o.length_px) * 0.5
                 && s.length_px.max(o.length_px) >= 25.0
         })
@@ -985,14 +1300,14 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
                 continue;
             }
         }
-        if slanted(&s) && hatch(&s) {
+        if slanted(&s) && (s.source == "hatch" || hatch(&s)) {
             s.layer = sheet::LAYER.to_string();
             s.source = "hatch".into();
             out.push(s);
             continue;
         }
         if !old {
-            if !covered(&s, 2.5, None) {
+            if !covered(&s, 2.5 * z1, None) {
                 out.push(s);
             }
             continue;
@@ -1004,12 +1319,12 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
         } else {
             None
         };
-        if covered(&s, 6.0, up) || (s.length_px <= 14.0 && covered(&s, 6.0, None)) {
+        if covered(&s, 6.0 * z1.min(3.0), up) || (s.length_px <= 14.0 * z1 && covered(&s, 6.0 * z1.min(3.0), None)) {
             continue;
         }
         if up.is_none() && s.length_px >= 10.0 && !by_stairs(&s) && slanted_wall(&s) {
             // A slanted wall, with its opening in the middle.
-            let w = weights(&k, &s);
+            let w = weights(&k, &s, z1);
             let mut runs: Vec<(usize, usize, bool)> = Vec::new();
             for (i, w) in w.iter().enumerate() {
                 match runs.last_mut() {
@@ -1082,6 +1397,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
     }
     *segs = out;
     let faces: Vec<Bar> = found.iter().filter(|f| f.0 == Kind::Wall).map(|f| f.1.clone()).collect();
+    let faces: Vec<Bar> = faces.iter().map(|b| Bar { up: b.up, pos: b.pos / z, lo: b.lo / z, hi: b.hi / z }).collect();
     let mut by: Vec<(f64, f64)> =
         bands(&faces).iter().map(|b| (b.q - b.p, b.parts.iter().map(|p| p.1 - p.0).sum::<f64>())).collect();
     by.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1091,7 +1407,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
         sum += b.1;
         sum >= half
     });
-    Some(mid.map_or(0.0, |b| b.0))
+    Some(mid.map_or(0.0, |b| b.0 * z))
 }
 
 #[cfg(test)]

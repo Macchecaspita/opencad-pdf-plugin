@@ -130,7 +130,8 @@ inserire; di solito vanno bene i valori proposti.
   1:N indicata nella finestra o scritta sul foglio, quando conosce i DPI o il formato
   della carta. Se manca tutto, mette una scala provvisoria (100 pixel = 1 m) e lo scrive
   nella riga di comando: usa allora **Calibra 2 punti**.
-- **Layer**: `MURI`, `SCALE`, `FINESTRE`, `PORTE`, `QUOTE` e `TESTI`, più `CARTIGLIO`
+- **Layer**: `MURI`, `SCALE`, `FINESTRE`, `PORTE`, `RETINI` (retini a linee oblique, come
+  veri retini del CAD chiusi nel loro contorno), `QUOTE` e `TESTI`, più `CARTIGLIO`
   per la cornice del foglio, il cartiglio e, sulle tavole quotate, titolo e linee di quota
   esterne. La divisione tra
   muri, scale, finestre e porte vale per scansioni e foto; le linee prese direttamente da

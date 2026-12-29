@@ -14,8 +14,20 @@ del rilascio.
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 1.0.0.
 
+### Aggiunto
+
+- **Raster2DXF Metrico**: i retini a linee oblique, semplici o incrociate, diventano veri
+  retini del CAD sul nuovo layer `RETINI`, ognuno chiuso nel proprio contorno.
+- **Raster2DXF Metrico**: i muri pieni in nero sono letti dal loro contorno.
+
 ### Corretto
 
+- **Raster2DXF Metrico**: i muri esterni sono più completi, e i tramezzi molto più sottili
+  dei muri esterni non finiscono più su `CARTIGLIO`.
+- **Raster2DXF Metrico**: le porte sono riconosciute anche dall'anta aperta e dall'arco,
+  se le facce del muro non si interrompono.
+- **Raster2DXF Metrico**: una scala che darebbe muri spessi metri o millimetri viene
+  corretta: l'unità delle quote era letta male.
 - **Raster2DXF Metrico**: le scansioni piccole (lato lungo sotto 1400 pixel) sono ingrandite
   prima della lettura. Prima lo spessore dei muri non si distingueva.
 - **Raster2DXF Metrico**: i muri sono riconosciuti anche quando le linee orizzontali e
@@ -23,7 +35,7 @@ del rilascio.
 - **Raster2DXF Metrico**: i numeri scritti a contatto con la linea di quota vengono letti e
   danno la scala. I numeri dei locali non la decidono più.
 - **Raster2DXF Metrico**: sui fogli con i muri a tratto grosso, i tratteggi obliqui vanno su
-  `CARTIGLIO` e non più su `MURI`.
+  `CARTIGLIO` o `RETINI`, e non più su `MURI`.
 
 ## [1.0.0] - 2026-12-29
 

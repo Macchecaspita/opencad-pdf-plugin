@@ -4,18 +4,20 @@
 //! Converts scanned or vector PDFs and raster images (PNG, JPEG, BMP, TIFF,
 //! WebP, GIF) into metrically calibrated, geometrically rectified CAD entities
 //! in real metres (`1 CAD unit = 1 m`), with semantic architectural layers
-//! (`MURI`, `SCALE`, `FINESTRE`, `PORTE`, `QUOTE`, `TESTI`) and `HAWKE` /
+//! (`MURI`, `SCALE`, `FINESTRE`, `PORTE`, `RETINI`, `QUOTE`, `TESTI`) and `HAWKE` /
 //! `METRICO_M` dimension styling.
 
 pub mod cad_emit;
 pub mod chains;
 pub mod classifier;
+pub mod hatch;
 pub mod oblique;
 pub mod ocr_text;
 pub mod preprocess;
 pub mod refiner;
 pub mod reread;
 pub mod sheet;
+pub mod solid;
 pub mod solver;
 pub mod vectorizer;
 pub mod walls;
@@ -327,6 +329,8 @@ pub struct PipelineOutput {
     pub texts: Vec<DetectedText>,
     pub dimensions: Vec<DimensionConstraint>,
     pub solve_result: SolveResult,
+    /// Hatched areas, in pixels.
+    pub hatches: Vec<hatch::HatchArea>,
     pub layer_counts: BTreeMap<String, usize>,
     pub ai_summary: Vec<String>,
     pub warnings: Vec<String>,
@@ -356,7 +360,7 @@ pub fn process_bytes(
     opts: &PipelineOptions,
     reader: Option<&plan2dxf_core::ocr::Reader>,
 ) -> Result<PipelineOutput, String> {
-    let doc = preprocess::load_file_bytes(bytes, filename, page_index, opts.deskew)?;
+    let mut doc = preprocess::load_file_bytes(bytes, filename, page_index, opts.deskew)?;
 
     let mut warnings = Vec::new();
     let mut texts = ocr_text::detect_texts(&doc.gray, &doc.pdf_texts, doc.file_type == "pdf_raster", reader);
@@ -366,6 +370,21 @@ pub fn process_bytes(
         let (refined_texts, txt_rep) = refiner::refine_texts_italian_ai(&texts);
         texts = refined_texts;
         ai_summary.extend(txt_rep.to_summary_lines());
+    }
+
+    // Walls filled in black are read by their outline.
+    if doc.file_type != "pdf_vector" && opts.vector_mode != VectorMode::Contours {
+        let words: Vec<[f64; 4]> = texts
+            .iter()
+            .map(|t| {
+                let of = |k: usize| t.bbox.iter().map(move |p| p[k]);
+                [of(0).fold(f64::MAX, f64::min), of(1).fold(f64::MAX, f64::min), of(0).fold(f64::MIN, f64::max), of(1).fold(f64::MIN, f64::max)]
+            })
+            .collect();
+        if let Some(outlined) = solid::outline(&doc.gray, &words) {
+            doc.gray = outlined;
+            ai_summary.push("Muri pieni in nero letti dal loro contorno".to_string());
+        }
     }
 
     let (mut segments, circles, used_mode) = vectorizer::vectorize_document(
@@ -464,6 +483,18 @@ pub fn process_bytes(
     // Walls told by the thickness of their strokes, on sheets that have two.
     let by_weight = opts.enable_ai_refiner && opts.classify_layers && used_mode == VectorMode::Skeleton;
     let mut rebuilt = false;
+    // The lines of the hatches come back at the end as whole areas.
+    let hatched = if by_weight { hatch::take(&mut segments) } else { Vec::new() };
+    if !hatched.is_empty() {
+        for d in &mut dimensions {
+            for id in [&mut d.segment_id, &mut d.wall1_id, &mut d.wall2_id] {
+                if id.as_ref().is_some_and(|i| !segments.iter().any(|s| &s.id == i)) {
+                    *id = None;
+                }
+            }
+        }
+        dimensions = solver::link_dimensions_to_segments(&dimensions, &segments, false, None);
+    }
     let recount = |segments: &[VectorSegment], counts: &mut BTreeMap<String, usize>| {
         for layer in ["MURI", "SCALE", "FINESTRE", "PORTE", sheet::LAYER] {
             counts.insert(layer.to_string(), segments.iter().filter(|s| s.enabled && s.layer == layer).count());
@@ -520,7 +551,24 @@ pub fn process_bytes(
             solve_cfg.manual_scale_m_per_px = Some(found.m_per_px);
             if opts.classify_layers && opts.separate_drawn_dim_lines {
                 let (mut aside, folds) = chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px);
-                rebuilt = by_weight && walls::rebuild(&mut segments, &doc.gray, &words).is_some();
+                let thickness = if by_weight { walls::rebuild(&mut segments, &doc.gray, &words) } else { None };
+                rebuilt = thickness.is_some();
+                // Walls metres or millimetres thick: the unit was misread.
+                let wall = thickness.unwrap_or(0.0) * found.m_per_px;
+                let times = [0.01, 0.001, 100.0, 1000.0].into_iter().find(|k| (0.05..=1.0).contains(&(wall * k)));
+                if let (true, Some(k)) = (wall > 0.0 && !(0.03..=1.5).contains(&wall), times) {
+                    found.m_per_px *= k;
+                    solve_cfg.manual_scale_m_per_px = Some(found.m_per_px);
+                    for d in &mut dimensions {
+                        d.value_meters *= k;
+                        d.unit = match (d.unit, k < 1.0) {
+                            (_, true) if k < 0.005 => ResolvedUnit::Millimeters,
+                            (ResolvedUnit::Meters, true) => ResolvedUnit::Centimeters,
+                            (u, true) => u,
+                            _ => ResolvedUnit::Meters,
+                        };
+                    }
+                }
                 if rebuilt {
                     chains::drop_walls(&mut found.lines, &segments);
                     aside += chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px).0;
@@ -562,6 +610,18 @@ pub fn process_bytes(
             }
         }
     }
+    let hatches = if hatched.is_empty() {
+        Vec::new()
+    } else {
+        let layer = (rebuilt || thickness.is_some()).then_some(sheet::LAYER);
+        let found = hatch::areas(hatched, &mut segments, &doc.gray, layer);
+        recount(&segments, &mut layer_counts);
+        if !found.is_empty() {
+            layer_counts.insert(hatch::LAYER.to_string(), found.len());
+            ai_summary.push(format!("{} retini riconosciuti, dentro il loro contorno, sul layer RETINI", found.len()));
+        }
+        found
+    };
     let (detected_scale, detected_paper_mm) = ocr_text::detect_sheet_scale_and_paper(&texts);
     let has_sheet_scale_and_paper = opts.known_scale_denom.or(detected_scale).is_some()
         && (doc.dpi.is_some() || detected_paper_mm.is_some());
@@ -625,6 +685,7 @@ pub fn process_bytes(
         texts,
         dimensions: final_dims,
         solve_result,
+        hatches,
         layer_counts,
         ai_summary,
         warnings,

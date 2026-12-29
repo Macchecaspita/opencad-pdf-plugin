@@ -7,10 +7,13 @@
 use ocs_plugin_api::host::codec;
 use ocs_plugin_api::host::{HostApi, LayerConfig, TableOperation, TextStyleConfig};
 
-use codec::entities::{Circle, Dimension, DimensionLinear, Line, Text};
-use codec::{Color, EntityType, Handle, LineWeight, Vector3};
+use codec::entities::{
+    BoundaryEdge, BoundaryPath, BoundaryPathFlags, Circle, Dimension, DimensionLinear, Hatch, HatchPattern, HatchPatternLine,
+    HatchPatternType, Line, PolylineEdge, Text,
+};
+use codec::{Color, EntityType, Handle, LineWeight, Vector2, Vector3};
 
-use crate::raster2dxf::{sheet, DimStyleKind, PipelineOutput, SolveConfig};
+use crate::raster2dxf::{angle_diff_deg, hatch, sheet, DimStyleKind, PipelineOutput, SolveConfig};
 
 const PROTOTIPO_LAYERS: &[(&str, u8, Option<i16>)] = &[
     ("MURI", 7, Some(40)),
@@ -179,6 +182,67 @@ pub fn ensure_prototipo_styles_and_blocks(
     }
 }
 
+/// The hatches as CAD entities: each has its own outline, so its lines cannot
+/// leave it, and the pattern passes where it did on the sheet.
+pub fn hatch_entities(out: &PipelineOutput, offset_x_m: f64, offset_y_m: f64) -> Vec<Hatch> {
+    let sr = &out.solve_result;
+    if sr.scale_m_per_px <= 0.0 {
+        return Vec::new();
+    }
+    let at = |p: [f64; 2]| {
+        Vector2::new(
+            p[0] * sr.scale_x_m_per_px - sr.min_x_m + offset_x_m,
+            (out.height_px as f64 - p[1]) * sr.scale_y_m_per_px - sr.min_y_m + offset_y_m,
+        )
+    };
+    out.hatches
+        .iter()
+        .filter(|h| !h.lines.is_empty() && h.rings.first().is_some_and(|r| r.len() >= 3))
+        .map(|h| {
+            // The usual patterns of a CAD, when the lines are theirs.
+            let crossed = h.lines.len() == 2 && angle_diff_deg(h.lines[0].angle_deg, h.lines[1].angle_deg) >= 86.0;
+            let name = if h.lines.len() == 1 {
+                "ANSI31"
+            } else if crossed {
+                "ANSI37"
+            } else {
+                "RETINO"
+            };
+            let mut pattern = HatchPattern::new(name);
+            // Sheets go down, drawings go up.
+            let up = |deg: f64| (180.0 - deg).rem_euclid(180.0).to_radians();
+            for l in &h.lines {
+                let (angle, gap) = (up(l.angle_deg), l.gap * sr.scale_m_per_px);
+                pattern.add_line(HatchPatternLine {
+                    angle,
+                    base_point: at(l.base),
+                    offset: Vector2::new(-angle.sin() * gap, angle.cos() * gap),
+                    dash_lengths: Vec::new(),
+                });
+            }
+            let mut e = Hatch::with_pattern(pattern);
+            if name == "RETINO" {
+                e.pattern_type = HatchPatternType::Custom;
+            }
+            // Both patterns start at 45 degrees, with lines 3.175 apart.
+            e.pattern_angle = h.lines.iter().map(|l| up(l.angle_deg)).fold(f64::MAX, f64::min) - std::f64::consts::FRAC_PI_4;
+            e.pattern_scale = h.lines[0].gap * sr.scale_m_per_px / 3.175;
+            for (i, r) in h.rings.iter().enumerate() {
+                let mut flags = BoundaryPathFlags::new();
+                flags.set_polyline(true);
+                flags.set_external(i == 0);
+                let mut path = BoundaryPath::with_flags(flags);
+                path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(r.iter().map(|p| at(*p)).collect(), true)));
+                e.add_path(path);
+            }
+            e.common.layer = hatch::LAYER.to_string();
+            e.common.color = Color::ByLayer;
+            e.common.line_weight = LineWeight::ByLayer;
+            e
+        })
+        .collect()
+}
+
 /// Emit all solved segments, circles, dimensions, and texts of `out` into the
 /// active Open CAD Studio document shifted by `(offset_x_m, offset_y_m)`, and
 /// return the handles of every created entity.
@@ -219,6 +283,12 @@ pub fn emit_to_host(
     if sr.solved_segments.iter().any(|s| s.layer == sheet::LAYER) {
         ensure_prototipo_layer(host, sheet::LAYER, 8, None);
     }
+
+    // 0. Hatches first: the lines are drawn over them.
+    if !out.hatches.is_empty() {
+        ensure_prototipo_layer(host, hatch::LAYER, 8, None);
+    }
+    ents.extend(hatch_entities(out, offset_x_m, offset_y_m).into_iter().map(|h| EntityType::Hatch(Box::new(h))));
 
     // 1. Segments on semantic layers (MURI, SCALE, FINESTRE, PORTE, CARTIGLIO) — BYLAYER
     for seg in &sr.solved_segments {
@@ -380,11 +450,12 @@ pub fn emit_to_host(
     let porte = out.layer_counts.get("PORTE").copied().unwrap_or(0);
     let q_dis = out.layer_counts.get("QUOTE_DISEGNATE").copied().unwrap_or(0);
     host.push_info(&format!(
-        "{tag}dimensioni {:.2} × {:.2} m ({}) — {}. Layer: MURI {muri}, SCALE {scale_l}, FINESTRE {finestre}, PORTE {porte}, QUOTE_DISEGNATE {q_dis} separate; cerchi {}, quote CAD {} (err. medio {:.1} mm, max {:.1} mm).",
+        "{tag}dimensioni {:.2} × {:.2} m ({}) — {}. Layer: MURI {muri}, SCALE {scale_l}, FINESTRE {finestre}, PORTE {porte}, RETINI {}, QUOTE_DISEGNATE {q_dis} separate; cerchi {}, quote CAD {} (err. medio {:.1} mm, max {:.1} mm).",
         sr.width_m,
         sr.height_m,
         sr.inferred_unit.as_str(),
         sr.scale_source,
+        out.hatches.len(),
         sr.solved_circles.len(),
         sr.solved_dimensions.len(),
         sr.mean_error_mm,
@@ -401,4 +472,60 @@ pub fn emit_to_host(
     }
 
     handles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster2dxf::{process_bytes, PipelineOptions};
+
+    /// A room with thick walls and a pavement hatched at 45 degrees beside it.
+    #[test]
+    fn a_hatched_pavement_becomes_one_cad_hatch_inside_its_outline() {
+        let mut img = image::GrayImage::from_pixel(900, 620, image::Luma([255]));
+        let mut line = |x0: i32, y0: i32, x1: i32, y1: i32, pen: i32| {
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    for (a, b) in (0..pen).flat_map(|a| (0..pen).map(move |b| (a, b))) {
+                        img.put_pixel((x + a) as u32, (y + b) as u32, image::Luma([0]));
+                    }
+                }
+            }
+        };
+        for i in [0, 16] {
+            line(300 + i, 100 + i, 800 - i, 100 + i, 5);
+            line(300 + i, 500 - i, 800 - i, 500 - i, 5);
+            line(300 + i, 100 + i, 300 + i, 500 - i, 5);
+            line(800 - i, 100 + i, 800 - i, 500 - i, 5);
+        }
+        line(120, 100, 300, 100, 1);
+        line(120, 500, 300, 500, 1);
+        line(120, 100, 120, 500, 1);
+        for x in 121..300 {
+            for y in 101..500 {
+                if (x + y) % 28 == 0 {
+                    line(x, y, x, y, 1);
+                }
+            }
+        }
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let out = process_bytes(&png, "retino.png", 0, &PipelineOptions::default(), None).unwrap();
+        let found = hatch_entities(&out, 10.0, 20.0);
+        assert_eq!(found.len(), 1, "{:?}", out.ai_summary);
+        let (h, sr) = (&found[0], &out.solve_result);
+        assert_eq!((h.paths.len(), h.pattern.name.as_str(), h.common.layer.as_str()), (1, "ANSI31", "RETINI"));
+        // Drawn from bottom left to top right.
+        assert!((h.pattern.lines[0].angle.to_degrees() - 45.0).abs() < 1.0);
+        // Small sheets are enlarged: metres per pixel as it was drawn.
+        let m = sr.scale_m_per_px * out.width_px as f64 / 900.0;
+        let gap = h.pattern.lines[0].offset.x.hypot(h.pattern.lines[0].offset.y);
+        assert!((gap / m / (28.0 / 2f64.sqrt()) - 1.0).abs() < 0.02, "{gap} {m}");
+        let want = 180.0 * 400.0 * m * m;
+        assert!((h.area().unwrap() / want - 1.0).abs() < 0.05, "{} {want}", h.area().unwrap());
+        assert!(!sr.solved_segments.iter().any(|s| {
+            let a = (s.y2_m - s.y1_m).atan2(s.x2_m - s.x1_m).to_degrees();
+            angle_diff_deg(a, 45.0) < 10.0 && s.length_m > 10.0 * m
+        }));
+    }
 }
