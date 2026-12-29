@@ -4,8 +4,7 @@
 
 > **Hobby project, made just for fun.** It is not intended for professional use
 > and comes with no warranty (see the GPL-3.0 licence): keep a copy of your
-> drawings before using it on real work. Early version (0.x): features may
-> change. What's new is in the [changelog](CHANGELOG.md) (in Italian).
+> drawings before using it on real work. What's new is in the [changelog](CHANGELOG.md) (in Italian).
 
 A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio)
 that adds a **PDF** ribbon tab for PDF files in DWG/DXF drawings:

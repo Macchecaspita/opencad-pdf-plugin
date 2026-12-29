@@ -5,7 +5,7 @@
 > **Progetto amatoriale, realizzato solo per divertimento.** Non è pensato per un uso
 > professionale e viene fornito senza alcuna garanzia (vedi la licenza GPL-3.0):
 > prima di usarlo su lavori reali, fai una copia dei tuoi disegni.
-> Versione iniziale (0.x): le funzioni potrebbero cambiare. Le novità sono nel
+> Le novità di ogni versione sono nel
 > [registro delle modifiche](CHANGELOG.md).
 
 Plugin per [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio) che

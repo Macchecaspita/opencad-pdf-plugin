@@ -3,7 +3,7 @@
 Tutte le modifiche rilevanti di PDF Tools sono annotate qui.
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/).
 Numerazione: [Semantic Versioning](https://semver.org/lang/it/) —
-`0.x.y` indica una versione iniziale, ancora in fase di test.
+le versioni `0.x.y` erano iniziali, ancora in fase di test.
 
 Le note di ogni release su GitHub vengono prese automaticamente dalla sezione
 della versione corrispondente. Scrivi le novità sotto **[Non rilasciato]**:
@@ -13,6 +13,9 @@ del rilascio.
 ## [Non rilasciato]
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.4.
+>
+> Prima versione completa: da qui la numerazione passa da 0.x a 1.0.
+> Il file per macOS può essere aggiunto alla release dopo quelli per Windows e Linux.
 
 ### Modificato
 
@@ -22,6 +25,7 @@ del rilascio.
 - **Raster2DXF Metrico**: sugli stessi fogli porte e finestre sono cercate nelle
   interruzioni dei muri, e assi, tratteggi e segni di sezione vanno su `CARTIGLIO`.
   I fogli con un solo spessore sono letti come prima.
+
 ## [0.6.4] - 2026-12-29
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.1.
