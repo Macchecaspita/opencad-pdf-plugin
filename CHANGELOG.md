@@ -12,6 +12,19 @@ del rilascio.
 
 ## [Non rilasciato]
 
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 1.0.0.
+
+### Corretto
+
+- **Raster2DXF Metrico**: le scansioni piccole (lato lungo sotto 1400 pixel) sono ingrandite
+  prima della lettura. Prima lo spessore dei muri non si distingueva.
+- **Raster2DXF Metrico**: i muri sono riconosciuti anche quando le linee orizzontali e
+  verticali sono stampate con intensità diversa.
+- **Raster2DXF Metrico**: i numeri scritti a contatto con la linea di quota vengono letti e
+  danno la scala. I numeri dei locali non la decidono più.
+- **Raster2DXF Metrico**: sui fogli con i muri a tratto grosso, i tratteggi obliqui vanno su
+  `CARTIGLIO` e non più su `MURI`.
+
 ## [1.0.0] - 2026-12-29
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.4.

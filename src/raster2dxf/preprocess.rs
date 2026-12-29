@@ -314,6 +314,16 @@ pub fn load_file_bytes(
         }
     }
 
+    // A small scan is enlarged: strokes one pixel wide have no thickness to
+    // compare, and the other steps expect walls some pixels apart.
+    let longest = rgba_img.width().max(rgba_img.height());
+    if (300..SMALL_SCAN_PX).contains(&longest) {
+        let scale = (2000.0 / longest as f64).min(2.5);
+        let nw = (rgba_img.width() as f64 * scale).round() as u32;
+        let nh = (rgba_img.height() as f64 * scale).round() as u32;
+        rgba_img = image::imageops::resize(&rgba_img, nw, nh, FilterType::CatmullRom);
+        eff_dpi = eff_dpi.map(|d| d * scale);
+    }
     let (w, h) = (rgba_img.width() as usize, rgba_img.height() as usize);
     let mut gray = rgba_to_gray(w, h, rgba_img.as_raw());
     let mut deskew_angle = 0.0;
@@ -340,6 +350,9 @@ pub fn load_file_bytes(
 }
 
 // ── Fast separable morphological & blur filters ──────────────────────────────
+
+/// Scans whose longest side is shorter than this are enlarged.
+const SMALL_SCAN_PX: u32 = 1400;
 
 /// O(1)-per-pixel 1D sliding maximum along a slice with radius `r`.
 fn sliding_max_1d(src: &[u8], dst: &mut [u8], r: usize) {
@@ -826,4 +839,23 @@ pub fn connected_components_8(mask: &[u8], w: usize, h: usize) -> (Vec<u32>, Vec
         }
     }
     (labels, stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_scan_is_enlarged() {
+        let load = |w: u32, h: u32| {
+            let img = image::DynamicImage::new_rgb8(w, h);
+            let mut buf = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+            let doc = load_file_bytes(&buf, "x.png", 0, false).unwrap();
+            (doc.width_px, doc.height_px)
+        };
+        assert_eq!(load(1000, 700), (2000, 1400));
+        assert_eq!(load(600, 400), (1500, 1000));
+        assert_eq!(load(1500, 900), (1500, 900));
+    }
 }

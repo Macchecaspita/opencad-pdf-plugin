@@ -14,6 +14,12 @@ use plan2dxf_core::ocr::{Boxed, Reader};
 /// How far a written number may be from the drawn length.
 const FIT: f64 = 0.06;
 
+/// Whether a number read agrees with the scale as closely as the sheet allows.
+fn believable(metres: f64, px: f64, found: &Chains) -> bool {
+    let off = (metres / (px * found.m_per_px) - 1.0).abs();
+    (!found.strict || off <= 0.025 + 1.5 / px) && (!found.fives || chains::by_five(metres))
+}
+
 fn fits(metres: f64, px: f64, m_per_px: f64) -> bool {
     (metres / (px * m_per_px) - 1.0).abs() <= FIT + 1.5 / px
 }
@@ -100,17 +106,25 @@ fn aabb(t: &DetectedText) -> [f64; 4] {
 }
 
 /// Box of the ink written on a stretch, on the side of the line numbers are on.
-fn ink_box(ink: &GrayImage, line: &ChainLine, a: f64, b: f64) -> Option<[f64; 4]> {
-    let view = View { ink, upright: line.upright };
+fn ink_box(ink: &GrayImage, line: &ChainLine, a: f64, b: f64, tall: bool) -> Option<[f64; 4]> {
+    let view = View { ink, upright: line.upright, strict: false };
     let (mid, half) = ((a + b) * 0.5, ((b - a) * 0.5 - 4.0).clamp(12.0, 34.0));
     let (mut t0, mut t1, mut r0, mut r1, mut n) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN, 0);
-    for dt in -(half as i32)..=half as i32 {
-        for dr in 3..=20 {
+    // From the line outwards, to the first blank after the writing.
+    let mut blank = 0;
+    for dr in 3..=if tall { 40 } else { 20 } {
+        let mut any = false;
+        for dt in -(half as i32)..=half as i32 {
             let (t, r) = (mid + dt as f64, line.pos - dr as f64);
             if view.at(t, r) {
                 (t0, t1, r0, r1) = (t0.min(t), t1.max(t), r0.min(r), r1.max(r));
                 n += 1;
+                any = true;
             }
+        }
+        blank = if any { 0 } else { blank + 1 };
+        if tall && blank > 0 && (dr >= 20 || (n >= 25 && blank >= 3 && r1 - r0 >= 9.0)) {
+            break;
         }
     }
     if n < 25 || r1 - r0 < 6.0 {
@@ -145,6 +159,120 @@ fn more_lines(segs: &[VectorSegment], known: &[ChainLine]) -> Vec<ChainLine> {
     out
 }
 
+/// Numbers on dimension lines whose writing touches the line, so that it is
+/// not found as text. The lines are known by their ticks: short strokes across.
+pub fn seek(gray: &GrayImage, ink: &GrayImage, reader: &Reader, segs: &[VectorSegment], dims: &[DimensionConstraint]) -> Vec<DimensionConstraint> {
+    let gray = &normalize_scan_gray(gray);
+    let mut lines: Vec<ChainLine> = Vec::new();
+    for s in segs.iter().filter(|s| s.length_px >= 60.0) {
+        let upright = angle_diff_deg(s.angle_deg, 90.0) <= 2.0;
+        if !upright && angle_diff_deg(s.angle_deg, 0.0) > 2.0 {
+            continue;
+        }
+        let (pos, lo, hi) = if upright {
+            ((s.x1 + s.x2) * 0.5, s.y1.min(s.y2), s.y1.max(s.y2))
+        } else {
+            ((s.y1 + s.y2) * 0.5, s.x1.min(s.x2), s.x1.max(s.x2))
+        };
+        match lines.iter_mut().find(|l| l.upright == upright && (l.pos - pos).abs() <= 6.0 && lo <= l.hi + 60.0 && hi >= l.lo - 60.0) {
+            Some(l) => {
+                if hi - lo > l.hi - l.lo {
+                    l.pos = pos;
+                }
+                (l.lo, l.hi) = (l.lo.min(lo), l.hi.max(hi));
+            }
+            None => lines.push(ChainLine { upright, pos, lo, hi, numbers: 0 }),
+        }
+    }
+    let mut out: Vec<(f64, bool, [f64; 4], bool)> = Vec::new();
+    for line in &lines {
+        let view = View { ink, upright: line.upright, strict: true };
+        let mid = (line.lo + line.hi) * 0.5;
+        let start = (0..40).map(|d| mid + d as f64).find(|t| (-2..=2).any(|o| view.at(*t, line.pos + o as f64)));
+        let ticks = view.ticks(start.unwrap_or(mid), line.pos);
+        if ticks.len() < 2 || ticks.len() > 40 {
+            continue;
+        }
+        // What crosses a wall or a stair goes on; a tick ends at once.
+        let short = ticks
+            .iter()
+            .filter(|t| {
+                [-1.0, 1.0].iter().all(|side| {
+                    let far = (18..=24).filter(|r| (-2..=2).any(|o| view.at(t[0] + o as f64, t[1] + side * *r as f64))).count();
+                    far <= 4
+                })
+            })
+            .count();
+        if short * 10 < ticks.len() * 6 {
+            continue;
+        }
+        let mut pairs: Vec<([f64; 2], [f64; 2])> = ticks.windows(2).map(|w| (w[0], w[1])).collect();
+        if ticks.len() > 2 {
+            pairs.push((ticks[0], ticks[ticks.len() - 1]));
+        }
+        for (a, b) in pairs.into_iter().filter(|(a, b)| b[0] - a[0] >= 30.0) {
+            let here = ChainLine { pos: ((a[1] + b[1]) * 0.5).round(), ..line.clone() };
+            let Some(bx) = ink_box(ink, &here, a[0], b[0], true) else { continue };
+            // The number most readings agree on.
+            let mut votes: Vec<(f64, bool, usize)> = Vec::new();
+            for w in read_box(gray, reader, bx, line.upright) {
+                let Some(p) = parse_dimension_string(&w).filter(|p| !p.is_diameter && !p.is_radius && p.raw_value > 0.0) else { continue };
+                match votes.iter_mut().find(|v| (v.0 - p.raw_value).abs() < 1e-6) {
+                    Some(v) => v.2 += 1,
+                    None => votes.push((p.raw_value, p.has_decimal, 1)),
+                }
+            }
+            if let Some(v) = votes.into_iter().filter(|v| v.2 >= 2).max_by_key(|v| v.2) {
+                if !out.iter().any(|o| o.0 == v.0 && (o.2[0] - bx[0]).abs() < 12.0 && (o.2[1] - bx[1]).abs() < 12.0) {
+                    out.push((v.0, v.1, bx, line.upright));
+                }
+            }
+        }
+    }
+    // Whole numbers are centimetres, or millimetres when nearly all are large.
+    let mut whole: Vec<f64> = out.iter().filter(|o| !o.1).map(|o| o.0).collect();
+    whole.sort_by(f64::total_cmp);
+    let per_metre = if whole.get(whole.len() / 4).is_some_and(|v| *v >= 1000.0) { 1000.0 } else { 100.0 };
+    out.into_iter()
+        .filter(|o| {
+            let (x, y) = ((o.2[0] + o.2[2]) * 0.5, (o.2[1] + o.2[3]) * 0.5);
+            !dims.iter().any(|d| (d.raw_value - o.0).abs() < 1e-6 && (d.cx - x).hypot(d.cy - y) <= 20.0)
+        })
+        .enumerate()
+        .map(|(i, (raw, decimal, b, upright))| DimensionConstraint {
+            id: format!("cercata_{i}"),
+            text_id: Some(String::new()),
+            raw_text: if decimal { format!("{raw:.2}") } else { format!("{raw}") },
+            raw_value: raw,
+            unit: if decimal {
+                ResolvedUnit::Meters
+            } else if per_metre > 100.0 {
+                ResolvedUnit::Millimeters
+            } else {
+                ResolvedUnit::Centimeters
+            },
+            unit_explicit: false,
+            value_meters: if decimal { raw } else { raw / per_metre },
+            cx: (b[0] + b[2]) * 0.5,
+            cy: (b[1] + b[3]) * 0.5,
+            bbox: [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]],
+            orientation_deg: if upright { 90.0 } else { 0.0 },
+            segment_id: None,
+            p1: None,
+            p2: None,
+            is_chain_dim: true,
+            wall1_id: None,
+            wall2_id: None,
+            chain_pos_px: None,
+            enabled: true,
+            confidence: 0.8,
+            inferred_scale_m_per_px: None,
+            is_outlier: false,
+            is_diameter: false,
+            is_radius: false,
+        })
+        .collect()
+}
 /// Complete the dimensions of the chains found by [`chains::read`] and drop
 /// the words that make no sense. Returns `(read, measured)` new dimensions.
 pub fn complete(
@@ -164,11 +292,13 @@ pub fn complete(
     let (mut read, mut measured) = (0, 0);
     let mut used: Vec<String> = dims.iter().filter(|d| d.enabled).filter_map(|d| d.text_id.clone()).collect();
     for line in &lines {
-        let view = View { ink, upright: line.upright };
+        let view = View { ink, upright: line.upright, strict: found.strict };
         let along = |p: [f64; 2]| if line.upright { p[1] } else { p[0] };
         let across = |p: [f64; 2]| if line.upright { p[0] } else { p[1] };
         let mut ticks: Vec<f64> = Vec::new();
-        for t in view.ticks((line.lo + line.hi) * 0.5, line.pos) {
+        let mut rows: Vec<[f64; 2]> = Vec::new();
+        for [t, r] in view.ticks((line.lo + line.hi) * 0.5, line.pos) {
+            rows.push([t, r]);
             if folds.iter().any(|f| f.0 != line.upright && (f.1 - t).abs() <= 7.0) {
                 continue;
             }
@@ -211,7 +341,10 @@ pub fn complete(
                     .collect();
                 let mut words: Vec<String> = near.iter().map(|&i| texts[i].raw_text.clone()).collect();
                 if let Some(reader) = reader {
-                    let boxes = near.iter().map(|&i| aabb(&texts[i])).chain(ink_box(ink, line, a, b));
+                    // Where the line passes there, if it is not quite level.
+                    let row = |t: f64| rows.iter().min_by(|p, q| (p[0] - t).abs().total_cmp(&(q[0] - t).abs())).map_or(line.pos, |p| p[1]);
+                    let here = ChainLine { pos: if found.strict { ((row(a) + row(b)) * 0.5).round() } else { line.pos }, ..line.clone() };
+                    let boxes = near.iter().map(|&i| aabb(&texts[i])).chain(ink_box(ink, &here, a, b, found.strict));
                     for bx in boxes {
                         words.extend(read_box(gray, reader, bx, line.upright));
                     }
@@ -219,6 +352,9 @@ pub fn complete(
                 // The number most readings agree on; one put right counts less.
                 let mut votes: Vec<(f64, usize)> = Vec::new();
                 for (v, plain) in words.iter().filter_map(|w| number_for(w, px, found.m_per_px)) {
+                    if !believable(v, px, found) {
+                        continue;
+                    }
                     let weight = if plain { 3 } else { 1 };
                     match votes.iter_mut().find(|x| (x.0 - v).abs() < 0.004) {
                         Some(x) => x.1 += weight,
@@ -238,7 +374,9 @@ pub fn complete(
         });
         let mut taken = done;
         for Stretch { a, b, best, near } in stretches {
-            if covered(a, b, &taken) {
+            // Where numbers touch the line, a short stretch is between two figures.
+            let scrap = found.strict && best.is_none() && (b - a) * found.m_per_px < 0.6;
+            if scrap || covered(a, b, &taken) {
                 continue;
             }
             taken.push((a, b));

@@ -17,6 +17,8 @@ const MIN_AGREEING: usize = 3;
 const LONG_SPAN_PX: f64 = 40.0;
 /// Hand drawings are off by this much from one dimension to the next.
 const TOLERANCE: f64 = 0.05;
+/// Sheets drawn by a plotter are true but for the scan.
+const TOLERANCE_PRINTED: f64 = 0.02;
 
 /// A number measured between two ticks.
 #[derive(Debug, Clone)]
@@ -42,12 +44,18 @@ pub struct Chains {
     pub m_per_px: f64,
     pub readings: Vec<Reading>,
     pub lines: Vec<ChainLine>,
+    /// How ticks were told from the writing, for the second reading.
+    pub strict: bool,
+    /// The numbers go by five centimetres: one that does not was misread.
+    pub fives: bool,
 }
 
 /// The ink seen along a direction: `t` runs along the text, `r` across it.
 pub(super) struct View<'a> {
     pub(super) ink: &'a GrayImage,
     pub(super) upright: bool,
+    /// Numbers written on the line: only strokes long on both sides are ticks.
+    pub(super) strict: bool,
 }
 
 impl View<'_> {
@@ -65,12 +73,11 @@ impl View<'_> {
         self.at(t, r) || self.at(t, r - 1.0) || self.at(t, r + 1.0)
     }
 
-    /// All the ticks of the line that passes at `t0`, in order.
-    pub(super) fn ticks(&self, t0: f64, r0: f64) -> Vec<f64> {
+    /// All the ticks of the line that passes at `t0`, in order: `[t, r]`.
+    pub(super) fn ticks(&self, t0: f64, r0: f64) -> Vec<[f64; 2]> {
         let (mut all, _) = self.walk(t0 + 1.0, r0, -1.0, 40);
         all.extend(self.walk(t0, r0, 1.0, 40).0);
-        let mut all: Vec<f64> = all.into_iter().map(|p| p[0]).collect();
-        all.sort_by(f64::total_cmp);
+        all.sort_by(|a, b| a[0].total_cmp(&b[0]));
         all
     }
 
@@ -81,14 +88,18 @@ impl View<'_> {
     /// A stroke that crosses the line, straight or slanted.
     fn tick(&self, t: f64, r: f64) -> bool {
         // Above it can lean and below stand upright, or the other way round.
+        let reach = if self.strict { 6 } else { 5 };
         let ink = |side: f64| {
             [0.0, 0.5, 1.0, -0.5, -1.0]
                 .iter()
-                .map(|slant| (2..=5).filter(|&d| self.at(t + slant * side * d as f64, r - side * d as f64)).count())
+                .map(|slant| (2..=reach).filter(|&d| self.at(t + slant * side * d as f64, r - side * d as f64)).count())
                 .max()
                 .unwrap_or(0)
         };
         let (a, b) = (ink(1.0), ink(-1.0));
+        if self.strict {
+            return a.min(b) >= 4 && a + b >= 9;
+        }
         a.min(b) >= 2 && a + b >= 5
     }
 
@@ -169,7 +180,7 @@ struct Span {
     weight: f64,
 }
 
-fn spans(ink: &GrayImage, dims: &[DimensionConstraint]) -> (Vec<Span>, Vec<Option<ChainLine>>) {
+fn spans(ink: &GrayImage, dims: &[DimensionConstraint], strict: bool) -> (Vec<Span>, Vec<Option<ChainLine>>) {
     let mut out = Vec::new();
     let mut lines = Vec::with_capacity(dims.len());
     for (i, d) in dims.iter().enumerate() {
@@ -178,7 +189,7 @@ fn spans(ink: &GrayImage, dims: &[DimensionConstraint]) -> (Vec<Span>, Vec<Optio
             continue;
         }
         let upright = (45.0..=135.0).contains(&d.orientation_deg);
-        let view = View { ink, upright };
+        let view = View { ink, upright, strict };
         let (t, r) = if upright { (d.cy, d.cx) } else { (d.cx, d.cy) };
         let across = |p: &[f64; 2]| if upright { p[0] } else { p[1] };
         let hi = d.bbox.iter().map(across).fold(f64::MIN, f64::max);
@@ -211,14 +222,15 @@ fn spans(ink: &GrayImage, dims: &[DimensionConstraint]) -> (Vec<Span>, Vec<Optio
     (out, lines)
 }
 
-fn agrees(s: &Span, m_per_px: f64) -> bool {
-    (s.scale / m_per_px - 1.0).abs() <= TOLERANCE + 1.5 / s.len
+fn agrees(s: &Span, m_per_px: f64, strict: bool) -> bool {
+    let tolerance = if strict { TOLERANCE_PRINTED } else { TOLERANCE };
+    (s.scale / m_per_px - 1.0).abs() <= tolerance + 1.5 / s.len
 }
 
 /// For each number the span that fits `m_per_px`, if there is one.
-fn fitting(all: &[Span], m_per_px: f64) -> Vec<&Span> {
+fn fitting(all: &[Span], m_per_px: f64, strict: bool) -> Vec<&Span> {
     let mut best: Vec<&Span> = Vec::new();
-    for s in all.iter().filter(|s| agrees(s, m_per_px)) {
+    for s in all.iter().filter(|s| agrees(s, m_per_px, strict)) {
         match best.last_mut() {
             Some(b) if b.dim == s.dim => {
                 if s.weight > b.weight {
@@ -233,11 +245,11 @@ fn fitting(all: &[Span], m_per_px: f64) -> Vec<&Span> {
 
 /// Measure the numbers on the ink and find the scale most of them agree on.
 /// `None` when too few agree.
-pub fn read(ink: &GrayImage, dims: &[DimensionConstraint]) -> Option<Chains> {
-    let (all, lines) = spans(ink, dims);
+pub fn read(ink: &GrayImage, dims: &[DimensionConstraint], strict: bool) -> Option<Chains> {
+    let (all, lines) = spans(ink, dims, strict);
     let mut winner: Option<(f64, f64)> = None;
     for s in all.iter().filter(|s| s.len >= LONG_SPAN_PX) {
-        let fit = fitting(&all, s.scale);
+        let fit = fitting(&all, s.scale, strict);
         if fit.iter().filter(|f| f.len >= LONG_SPAN_PX).count() < MIN_AGREEING {
             continue;
         }
@@ -249,7 +261,7 @@ pub fn read(ink: &GrayImage, dims: &[DimensionConstraint]) -> Option<Chains> {
     let mut m_per_px = winner?.0;
     for _ in 0..3 {
         let (mut num, mut den) = (0.0, 0.0);
-        for f in fitting(&all, m_per_px).iter().filter(|f| f.len >= LONG_SPAN_PX) {
+        for f in fitting(&all, m_per_px, strict).iter().filter(|f| f.len >= LONG_SPAN_PX) {
             // Least squares: the long ones, drawn more precisely, weigh more.
             num += dims[f.dim].value_meters * f.len;
             den += f.len * f.len;
@@ -260,9 +272,9 @@ pub fn read(ink: &GrayImage, dims: &[DimensionConstraint]) -> Option<Chains> {
     }
 
     let mut readings = Vec::new();
-    let fit = fitting(&all, m_per_px);
+    let fit = fitting(&all, m_per_px, strict);
     for f in &fit {
-        let view = View { ink, upright: f.upright };
+        let view = View { ink, upright: f.upright, strict };
         // Level or upright, like the line: no slant from the ticks.
         let r = (f.a[1] + f.b[1]) * 0.5;
         readings.push(Reading { dim: f.dim, p1: view.point(f.a[0], r), p2: view.point(f.b[0], r) });
@@ -291,8 +303,41 @@ pub fn read(ink: &GrayImage, dims: &[DimensionConstraint]) -> Option<Chains> {
             }
         }
     }
+    let round = readings.iter().filter(|r| by_five(dims[r.dim].value_meters)).count();
+    let fives = strict && readings.len() >= 5 && round * 10 >= readings.len() * 8;
+    if fives {
+        readings.retain(|r| by_five(dims[r.dim].value_meters));
+    }
     let lines = kept.into_iter().zip(sure).filter(|(k, s)| *s || k.numbers >= 2).map(|(k, _)| k).collect();
-    Some(Chains { m_per_px, readings, lines })
+    Some(Chains { m_per_px, readings, lines, strict, fives })
+}
+
+/// Whether a length is a whole number of times five centimetres.
+pub(super) fn by_five(metres: f64) -> bool {
+    let n = metres * 20.0;
+    (n - n.round()).abs() < 0.02
+}
+
+/// Lines that are the face of a wall, not of a dimension: another thick line
+/// runs beside them.
+pub fn drop_walls(lines: &mut Vec<ChainLine>, segs: &[VectorSegment]) {
+    let walls: Vec<&VectorSegment> = segs.iter().filter(|s| s.enabled && s.layer == "MURI" && s.source == "weight").collect();
+    lines.retain(|l| {
+        let paired: f64 = walls
+            .iter()
+            .filter(|s| along(s, l.upright))
+            .map(|s| (extent(s, l.upright), s))
+            .filter(|(e, _)| (e[2] - l.pos).abs() <= 6.0)
+            .filter(|(e, _)| {
+                walls.iter().filter(|o| along(o, l.upright)).any(|o| {
+                    let f = extent(o, l.upright);
+                    (5.0..=32.0).contains(&(f[2] - e[2]).abs()) && f[1].min(e[1]) - f[0].max(e[0]) >= (e[1] - e[0]) * 0.6
+                })
+            })
+            .map(|(e, _)| (e[1].min(l.hi) - e[0].max(l.lo)).max(0.0))
+            .sum();
+        paired < 60.0
+    });
 }
 
 /// Extent of a segment along and across a direction: `[t0, t1, r0, r1]`.
@@ -351,7 +396,7 @@ pub fn set_aside(segs: &mut [VectorSegment], lines: &[ChainLine], w: usize, h: u
 fn thickness(ink: &GrayImage, s: &VectorSegment) -> f64 {
     let n = (s.length_px as usize / 2).max(1);
     let (ux, uy) = ((s.x2 - s.x1) / s.length_px, (s.y2 - s.y1) / s.length_px);
-    let view = View { ink, upright: false };
+    let view = View { ink, upright: false, strict: false };
     let mut all: Vec<f64> = Vec::new();
     for k in 0..=n {
         let f = k as f64 / n as f64;
@@ -413,7 +458,7 @@ pub fn set_loose_aside(segs: &mut [VectorSegment], ink: &GrayImage) -> usize {
 pub fn bridge(segs: &mut Vec<VectorSegment>, ink: &GrayImage) -> usize {
     let mut joined = 0;
     for upright in [true, false] {
-        let view = View { ink, upright };
+        let view = View { ink, upright, strict: false };
         let mut runs: Vec<(usize, [f64; 4])> = segs
             .iter()
             .enumerate()
@@ -549,7 +594,7 @@ mod tests {
         // 2, 3, 1.5 and 2.5 m at 50 px a metre; the 1.5 is read as 5.5.
         let ink = chain(&[100, 200, 350, 425, 550]);
         let dims = [number(2.0, 150.0), number(3.0, 275.0), number(5.5, 387.0), number(2.5, 487.0)];
-        let found = read(&ink, &dims).unwrap();
+        let found = read(&ink, &dims, false).unwrap();
         assert!((found.m_per_px - 0.02).abs() < 0.0002, "{}", found.m_per_px);
         assert_eq!(found.readings.iter().map(|r| r.dim).collect::<Vec<_>>(), [0, 1, 3]);
         assert!((found.readings[1].p1[0] - 200.0).abs() < 2.0 && (found.readings[1].p2[0] - 350.0).abs() < 2.0);
@@ -557,9 +602,21 @@ mod tests {
     }
 
     #[test]
+    fn figures_on_a_printed_line_are_not_ticks() {
+        let mut ink = chain(&[100, 200, 350]);
+        for d in 0..=4 {
+            ink.set(150, 100 - d, 255);
+            ink.set(150, 100 + d, 255);
+        }
+        let ticks = |strict| View { ink: &ink, upright: false, strict }.ticks(225.0, 100.0).len();
+        assert_eq!((ticks(false), ticks(true)), (4, 3));
+        assert!(by_five(4.85) && by_five(12.3) && !by_five(9.06));
+    }
+
+    #[test]
     fn two_numbers_are_not_enough() {
         let ink = chain(&[100, 200, 350]);
-        assert!(read(&ink, &[number(2.0, 150.0), number(3.0, 275.0)]).is_none());
+        assert!(read(&ink, &[number(2.0, 150.0), number(3.0, 275.0)], false).is_none());
     }
 
     #[test]

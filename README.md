@@ -109,7 +109,8 @@ the proposed values usually do.
   on scans and photos; lines taken straight from a vector PDF all go on `MURI`.
   Where walls are drawn with thicker strokes than the rest, they are told by their
   thickness: doors and windows are looked for in their gaps, and axes and dashes go on
-  `CARTIGLIO`.
+  `CARTIGLIO`. Small scans are enlarged before reading, but a larger scan gives a better
+  result.
 - **Dimensions and text**: the dimensions read that agree with the scale become CAD
   dimensions showing the number written on the sheet; those with a `~` are measured, as the
   number could not be read. The drawn

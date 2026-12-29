@@ -470,11 +470,41 @@ pub fn process_bytes(
         }
     };
     let weight_note = "Muri, porte e finestre riconosciuti dallo spessore dei tratti";
+    // Where the words are, so that their strokes are not taken for walls.
+    let words: Vec<[f64; 4]> = texts
+        .iter()
+        .map(|t| {
+            let of = |k: usize| t.bbox.iter().map(move |p| p[k]);
+            [of(0).fold(f64::MAX, f64::min), of(1).fold(f64::MAX, f64::min), of(0).fold(f64::MIN, f64::max), of(1).fold(f64::MIN, f64::max)]
+        })
+        .filter(|b| (b[2] - b[0]).min(b[3] - b[1]) <= 48.0)
+        .collect();
     // Dimensions measured on the ink between their ticks, when enough agree.
     let mut agreed = None;
     if solve_cfg.manual_scale_m_per_px.is_none() && opts.known_scale_denom.is_none() && used_mode != VectorMode::PdfVector {
         let ink = preprocess::make_ink_mask(&doc.gray);
-        if let Some(found) = chains::read(&ink, &dimensions) {
+        let mut chain = chains::read(&ink, &dimensions, false);
+        if let (None, Some(reader)) = (&chain, reader) {
+            let more = reread::seek(&doc.gray, &ink, reader, &segments, &dimensions);
+            if more.len() >= 3 {
+                // The numbers on the lines tell the unit better than all the
+                // figures of the sheet, room numbers included.
+                let unit = more.iter().map(|d| d.unit).find(|u| *u != ResolvedUnit::Meters);
+                let mut all: Vec<DimensionConstraint> = dimensions.clone();
+                if let Some(unit) = unit {
+                    for d in all.iter_mut().filter(|d| !d.unit_explicit && d.raw_value.fract() == 0.0) {
+                        d.unit = unit;
+                        d.value_meters = d.raw_value / if unit == ResolvedUnit::Millimeters { 1000.0 } else { 100.0 };
+                    }
+                }
+                all.extend(more);
+                chain = chains::read(&ink, &all, true);
+                if chain.is_some() {
+                    dimensions = all;
+                }
+            }
+        }
+        if let Some(mut found) = chain {
             let read = dimensions.iter().filter(|d| d.enabled).count();
             for d in &mut dimensions {
                 d.enabled = false;
@@ -490,8 +520,9 @@ pub fn process_bytes(
             solve_cfg.manual_scale_m_per_px = Some(found.m_per_px);
             if opts.classify_layers && opts.separate_drawn_dim_lines {
                 let (mut aside, folds) = chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px);
-                rebuilt = by_weight && walls::rebuild(&mut segments, &doc.gray).is_some();
+                rebuilt = by_weight && walls::rebuild(&mut segments, &doc.gray, &words).is_some();
                 if rebuilt {
+                    chains::drop_walls(&mut found.lines, &segments);
                     aside += chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px).0;
                     ai_summary.push(weight_note.to_string());
                 } else {
@@ -512,7 +543,8 @@ pub fn process_bytes(
             agreed = Some(format!("Scala da {} quote concordi su {read} lette", found.readings.len()));
         }
     }
-    if by_weight && !rebuilt && walls::rebuild(&mut segments, &doc.gray).is_some() {
+    let thickness = if by_weight && !rebuilt { walls::rebuild(&mut segments, &doc.gray, &words) } else { None };
+    if let Some(thickness) = thickness {
         ai_summary.push(weight_note.to_string());
         recount(&segments, &mut layer_counts);
         // The lines the dimensions were tied to are others now.
@@ -522,6 +554,13 @@ pub fn process_bytes(
             }
         }
         dimensions = solver::link_dimensions_to_segments(&dimensions, &segments, false, None);
+        // A number that would make the walls metres or millimetres thick is
+        // the number of a room, not a dimension.
+        for d in dimensions.iter_mut().filter(|d| d.enabled) {
+            if d.inferred_scale_m_per_px.is_some_and(|s| thickness > 0.0 && !(0.05..=1.0).contains(&(s * thickness))) {
+                d.enabled = false;
+            }
+        }
     }
     let (detected_scale, detected_paper_mm) = ocr_text::detect_sheet_scale_and_paper(&texts);
     let has_sheet_scale_and_paper = opts.known_scale_denom.or(detected_scale).is_some()
