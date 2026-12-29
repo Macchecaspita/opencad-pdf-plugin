@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Pubblica una nuova versione di PDF Tools.
 
@@ -10,7 +10,8 @@
     4. esegue i test e compila il plugin;
     5. dopo la tua conferma crea il commit e il tag e li carica su GitHub.
     Il tag avvia il workflow release.yml, che compila per Windows, Linux e
-    macOS e pubblica la release con le note prese dal CHANGELOG.
+    macOS e pubblica la release con le note prese dal CHANGELOG. Il file per
+    macOS si aggiunge da solo quando è pronto, anche dopo la pubblicazione.
 
     Se rispondi "no" alla conferma, i file tornano come prima.
 

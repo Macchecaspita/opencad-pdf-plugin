@@ -1,6 +1,8 @@
 # Push a tag `v*` to publish a release the Open CAD Studio Plugin Manager
 # can install: one library per platform (the platform in the asset name)
-# plus plugin.toml.
+# plus plugin.toml. Linux and Windows make the release; the macOS library is
+# added when it is ready, because GitHub often has no free Mac and cancels it.
+# In that case "Re-run failed jobs" on the run adds it later.
 name: Release
 
 on:
@@ -22,9 +24,6 @@ jobs:
           - os: windows-latest
             lib: opencad_pdf_plugin.dll
             asset: opencad.pdftools-windows-x86_64.dll
-          - os: macos-latest
-            lib: libopencad_pdf_plugin.dylib
-            asset: opencad.pdftools-macos-aarch64.dylib
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +47,38 @@ jobs:
         with:
           name: ${{ matrix.asset }}
           path: dist/*
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Stage asset
+        run: |
+          mkdir -p dist
+          cp target/release/libopencad_pdf_plugin.dylib dist/opencad.pdftools-macos-aarch64.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencad.pdftools-macos-aarch64.dylib
+          path: dist/*
+
+  add-macos:
+    needs: [macos, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opencad.pdftools-macos-aarch64.dylib
+          path: dist
+      - name: Add the macOS library to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "${GITHUB_REF_NAME}" dist/opencad.pdftools-macos-aarch64.dylib --clobber
 
   release:
     needs: build

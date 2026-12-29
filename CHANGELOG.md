@@ -12,9 +12,10 @@ del rilascio.
 
 ## [Non rilasciato]
 
-## [0.6.3] - 2026-12-29
-
-> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.2.
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.1.
+>
+> Contiene anche le novità della 0.6.2 e della 0.6.3, che non sono state pubblicate.
+> Il file per macOS può essere aggiunto alla release dopo quelli per Windows e Linux.
 
 ### Aggiunto
 
@@ -24,27 +25,15 @@ del rilascio.
 - **Raster2DXF Metrico**: dove il numero non si legge, la quota viene misurata sul disegno
   e segnata con `~`, per esempio `~4.76`: va controllata sul foglio.
 
-### Corretto
-
-- **Raster2DXF Metrico**: sulle tavole quotate non vengono più riportate le scritte senza
-  senso, e parole come PIANTA, PIANO e TERRA sono corrette anche se lette male.
-- **Raster2DXF Metrico**: buona parte degli assi delle porte, dei segni di sezione e dei
-  tratteggi va su `CARTIGLIO`, e le interruzioni dei muri dove l'inchiostro continua
-  vengono chiuse.
-- **Raster2DXF Metrico**: lo stesso foglio dà sempre lo stesso risultato.
-
-## [0.6.2] - 2026-12-28
-
-> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.1.
-
 ### Modificato
 
 - **Raster2DXF Metrico**: una sola scala per tutto il disegno. I muri non vengono più
   spostati per far tornare le quote lette: la pianta conserva la forma della scansione.
 - **Raster2DXF Metrico**: le quote del CAD mostrano il numero scritto sul foglio, anche
   quando il disegno originale è un po' fuori misura.
-- **Raster2DXF Metrico**: sulle tavole quotate il titolo, le linee di quota esterne e la
-  piega del foglio vanno sul layer `CARTIGLIO`, non più su `MURI`.
+- **Raster2DXF Metrico**: sulle tavole quotate il titolo, le linee di quota esterne, la
+  piega del foglio e buona parte degli assi delle porte, dei segni di sezione e dei
+  tratteggi vanno sul layer `CARTIGLIO`, non più su `MURI`.
 
 ### Corretto
 
@@ -52,6 +41,19 @@ del rilascio.
   tra le tacche disegnate. Una quota letta male non la cambia più.
 - **Raster2DXF Metrico**: vengono lette anche le quote con un segno in più, come «6.05.»
   o «$4.12», e le tavole che scrivono 4.20 per i metri e 26 per i centimetri.
+- **Raster2DXF Metrico**: sulle tavole quotate non vengono più riportate le scritte senza
+  senso, e parole come PIANTA, PIANO e TERRA sono corrette anche se lette male.
+- **Raster2DXF Metrico**: le interruzioni dei muri dove l'inchiostro continua vengono
+  chiuse.
+- **Raster2DXF Metrico**: lo stesso foglio dà sempre lo stesso risultato.
+
+## [0.6.3] - 2026-12-29
+
+Non pubblicata: le novità sono nella 0.6.4.
+
+## [0.6.2] - 2026-12-28
+
+Non pubblicata: le novità sono nella 0.6.4.
 
 ## [0.6.1] - 2026-12-28
 
