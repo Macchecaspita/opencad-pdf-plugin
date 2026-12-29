@@ -31,6 +31,15 @@ del rilascio.
 - **Raster2DXF Metrico**: porte e finestre sono cercate anche sull'inchiostro delle due
   facce del muro. Se ne perdono meno, e una linea di sezione non divide più una finestra.
 - **Raster2DXF Metrico**: tabelle e note lontane dalla casa finiscono meno spesso su `MURI`.
+- **Raster2DXF Metrico**: anta e arco delle porte sono ridisegnati puliti su `PORTE` (le
+  ante delle finestre su `FINESTRE`), invece che a pezzi.
+- **Raster2DXF Metrico**: trovate anche le porte con la soglia marcata come il muro.
+- **Raster2DXF Metrico**: un muro con una faccia sbiadita viene completato, e così i brevi
+  tratti mancanti accanto a porte e finestre.
+- **Raster2DXF Metrico**: i gradini sono riconosciuti dal passo regolare e vanno su `SCALE`
+  con la linea di taglio, e non più su `MURI` o `PORTE`.
+- **Raster2DXF Metrico**: i fondi a puntini sono tolti prima della lettura. Prima creavano
+  muri e finestre falsi.
 - **Raster2DXF Metrico**: i retini accanto alla casa si fermano sulla faccia del muro e non
   entrano più in porte e finestre.
 - **Raster2DXF Metrico**: una scala che darebbe muri spessi metri o millimetri viene

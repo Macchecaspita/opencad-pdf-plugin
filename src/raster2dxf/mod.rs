@@ -17,6 +17,7 @@ pub mod ocr_text;
 pub mod preprocess;
 pub mod refiner;
 pub mod reread;
+pub mod screen;
 pub mod sheet;
 pub mod solid;
 pub mod solver;
@@ -382,6 +383,10 @@ pub fn process_bytes(
                 [of(0).fold(f64::MAX, f64::min), of(1).fold(f64::MAX, f64::min), of(0).fold(f64::MIN, f64::max), of(1).fold(f64::MIN, f64::max)]
             })
             .collect();
+        if let Some(clear) = screen::lift(&doc.gray) {
+            doc.gray = clear;
+            ai_summary.push("Fondo a puntini tolto prima della lettura".to_string());
+        }
         if let Some(outlined) = solid::outline(&doc.gray, &words) {
             doc.gray = outlined;
             ai_summary.push("Muri pieni in nero letti dal loro contorno".to_string());

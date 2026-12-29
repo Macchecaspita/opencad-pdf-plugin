@@ -690,10 +690,11 @@ fn bodies(grid: &Grid, segs: &[VectorSegment]) -> Vec<bool> {
     let pairs = || {
         faces.iter().enumerate().flat_map(|(i, a)| faces[i + 1..].iter().map(move |b| (a, b))).filter(|(a, b)| a.0 == b.0)
     };
+    // Two openings in line with each other are farther than they are wide.
     let same = |a: &(bool, f64, f64, f64, bool), b: &(bool, f64, f64, f64, bool)| {
         a.4 && b.4 && (a.2 - b.2).abs() < 1.0 && (a.3 - b.3).abs() < 1.0
     };
-    let thick = pairs().filter(|(a, b)| same(a, b)).map(|(a, b)| (a.1 - b.1).abs()).fold(0.0, f64::max);
+    let thick = pairs().filter(|(a, b)| same(a, b) && (a.1 - b.1).abs() < a.3 - a.2).map(|(a, b)| (a.1 - b.1).abs()).fold(0.0, f64::max);
     let mut body = vec![false; grid.w * grid.h];
     for (a, b) in pairs() {
         let (lo, hi) = (a.2.max(b.2), a.3.min(b.3));
