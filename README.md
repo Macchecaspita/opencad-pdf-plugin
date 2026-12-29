@@ -114,7 +114,8 @@ the proposed values usually do.
   on scans and photos; lines taken straight from a vector PDF all go on `MURI`.
   Where walls are drawn with thicker strokes than the rest, they are told by their
   thickness: doors and windows are looked for in their gaps, and axes and dashes go on
-  `CARTIGLIO`. Small scans are enlarged before reading, but a larger scan gives a better
+  `CARTIGLIO`. With one thickness only, walls are the pairs of lines closed at their ends.
+  Areas shaded in grey are cleared before reading, and tiled floors go on `RETINI`. Small scans are enlarged before reading, but a larger scan gives a better
   result. The doors and windows found this way are blocks, one for each equal type.
 - **Dimensions and text**: the dimensions read that agree with the scale become CAD
   dimensions showing the number written on the sheet; those with a `~` are measured, as the

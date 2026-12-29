@@ -74,15 +74,28 @@ impl View<'_> {
     }
 
     /// All the ticks of the line that passes at `t0`, in order: `[t, r]`.
-    pub(super) fn ticks(&self, t0: f64, r0: f64) -> Vec<[f64; 2]> {
-        let (mut all, _) = self.walk(t0 + 1.0, r0, -1.0, 40);
-        all.extend(self.walk(t0, r0, 1.0, 40).0);
+    pub(super) fn ticks(&self, t0: f64, r0: f64, hole: usize) -> Vec<[f64; 2]> {
+        let (mut all, _) = self.walk(t0 + 1.0, r0, -1.0, hole);
+        all.extend(self.walk(t0, r0, 1.0, hole).0);
         all.sort_by(|a, b| a[0].total_cmp(&b[0]));
         all
     }
 
     pub(super) fn point(&self, t: f64, r: f64) -> [f64; 2] {
         if self.upright { [r, t] } else { [t, r] }
+    }
+
+    /// How far a stroke goes on both sides of the line, up to `reach`: a rough
+    /// line or the foot of a figure hardly leaves it.
+    pub(super) fn strength(&self, t: f64, r: f64, reach: usize) -> usize {
+        let side = |way: f64| {
+            (-2..=2)
+                .flat_map(|o| [0.0, 0.5, 1.0, -0.5, -1.0].map(|slant| (o as f64, slant)))
+                .map(|(o, slant)| (2..=reach).filter(|&d| self.at(t + o + slant * way * d as f64, r - way * d as f64)).count())
+                .max()
+                .unwrap_or(0)
+        };
+        side(1.0).min(side(-1.0))
     }
 
     /// A stroke that crosses the line, straight or slanted.
@@ -396,7 +409,17 @@ pub fn set_aside(segs: &mut [VectorSegment], lines: &[ChainLine], w: usize, h: u
 /// itself, its ticks and what was left of its numbers.
 pub fn rub_out(segs: &mut Vec<VectorSegment>, lines: &[ChainLine], dims: &[DimensionConstraint]) -> usize {
     let old = segs.len();
-    for l in lines {
+    // Also those found later, further out.
+    let mut all = lines.to_vec();
+    for d in dims.iter().filter(|d| d.enabled && !d.is_outlier && d.is_chain_dim) {
+        let Some((p, q)) = d.p1.zip(d.p2) else { continue };
+        let upright = (45.0..=135.0).contains(&d.orientation_deg);
+        let k = usize::from(upright);
+        if !all.iter().any(|l| l.upright == upright && (l.pos - p[1 - k]).abs() <= 6.0) {
+            all.push(ChainLine { upright, pos: p[1 - k], lo: p[k].min(q[k]), hi: p[k].max(q[k]), numbers: 0 });
+        }
+    }
+    for l in &all {
         let on: Vec<[f64; 2]> = dims
             .iter()
             .filter(|d| d.enabled && !d.is_outlier)
@@ -624,6 +647,18 @@ mod tests {
     }
 
     #[test]
+    fn a_rough_line_has_no_strong_ticks() {
+        let mut ink = chain(&[100, 400]);
+        // A figure whose foot goes just past the line.
+        for r in 88..=102 {
+            ink.set(250, r, 255);
+        }
+        let view = View { ink: &ink, upright: false, strict: false };
+        assert!(view.strength(100.0, 100.0, 6) >= 4);
+        assert!(view.strength(250.0, 100.0, 6) <= 1);
+    }
+
+    #[test]
     fn a_misread_number_does_not_change_the_scale() {
         // 2, 3, 1.5 and 2.5 m at 50 px a metre; the 1.5 is read as 5.5.
         let ink = chain(&[100, 200, 350, 425, 550]);
@@ -642,7 +677,7 @@ mod tests {
             ink.set(150, 100 - d, 255);
             ink.set(150, 100 + d, 255);
         }
-        let ticks = |strict| View { ink: &ink, upright: false, strict }.ticks(225.0, 100.0).len();
+        let ticks = |strict| View { ink: &ink, upright: false, strict }.ticks(225.0, 100.0, 40).len();
         assert_eq!((ticks(false), ticks(true)), (4, 3));
         assert!(by_five(4.85) && by_five(12.3) && !by_five(9.06));
     }

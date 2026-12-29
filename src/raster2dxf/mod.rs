@@ -23,6 +23,7 @@ pub mod preprocess;
 pub mod refiner;
 pub mod reread;
 pub mod screen;
+pub mod shade;
 pub mod sheet;
 pub mod solid;
 pub mod solver;
@@ -370,9 +371,19 @@ pub fn process_bytes(
     let mut doc = preprocess::load_file_bytes(bytes, filename, page_index, opts.deskew)?;
 
     let mut warnings = Vec::new();
+    // Grey areas go before the reading, words included.
+    // Dots have their own step, further on.
+    let lifted = if doc.file_type == "pdf_vector" { None } else { shade::lift(&doc.gray) }.filter(|_| screen::lift(&doc.gray).is_none());
+    let unshaded = lifted.is_some();
+    if let Some(clear) = lifted {
+        doc.gray = clear;
+    }
     let mut texts = ocr_text::detect_texts(&doc.gray, &doc.pdf_texts, doc.file_type == "pdf_raster", reader);
 
     let mut ai_summary = Vec::new();
+    if unshaded {
+        ai_summary.push("Fondo grigio tolto prima della lettura".to_string());
+    }
     if opts.enable_ai_refiner {
         let (refined_texts, txt_rep) = refiner::refine_texts_italian_ai(&texts);
         texts = refined_texts;

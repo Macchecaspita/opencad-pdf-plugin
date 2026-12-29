@@ -56,6 +56,21 @@ pub fn number_for(read: &str, px: f64, m_per_px: f64) -> Option<(f64, bool)> {
     found.next().is_none().then_some((one, false))
 }
 
+/// An upright number read upside down: noughts, sixes and nines still look
+/// like figures that way. `None` when it has others.
+fn turned(read: &str) -> Option<String> {
+    let figures: Vec<char> = read.chars().filter(|c| !matches!(c, '.' | ',')).collect();
+    let turn = |c: &char| match c {
+        '0' | 'O' | 'o' => Some('0'),
+        '1' => Some('1'),
+        '8' => Some('8'),
+        '6' => Some('9'),
+        '9' => Some('6'),
+        _ => None,
+    };
+    (figures.len() == 3).then(|| figures.iter().rev().map(turn).collect()).flatten()
+}
+
 /// Part of the picture enlarged `z` times, with white round it.
 fn enlarged(gray: &GrayImage, b: [f64; 4], z: usize) -> GrayImage {
     let margin = 6;
@@ -135,7 +150,7 @@ fn ink_box(ink: &GrayImage, line: &ChainLine, a: f64, b: f64, tall: bool) -> Opt
 
 /// Long lines outside the known ones, parallel to them: the overall
 /// dimensions, whose number often lies on the line itself.
-fn more_lines(segs: &[VectorSegment], known: &[ChainLine]) -> Vec<ChainLine> {
+fn more_lines(segs: &[VectorSegment], known: &[ChainLine], reach: f64) -> Vec<ChainLine> {
     let mut out: Vec<ChainLine> = Vec::new();
     for s in segs.iter().filter(|s| (s.layer == sheet::LAYER || s.layer == "QUOTE_DISEGNATE") && s.length_px >= 120.0) {
         for upright in [true, false] {
@@ -148,7 +163,7 @@ fn more_lines(segs: &[VectorSegment], known: &[ChainLine]) -> Vec<ChainLine> {
                 ((s.y1 + s.y2) * 0.5, s.x1.min(s.x2), s.x1.max(s.x2))
             };
             let beside = known.iter().any(|k| {
-                k.upright == upright && (k.pos - pos).abs() <= 70.0 && (k.pos - pos).abs() > 6.0 && lo < k.hi && hi > k.lo
+                k.upright == upright && (k.pos - pos).abs() <= reach && (k.pos - pos).abs() > 6.0 && lo < k.hi && hi > k.lo
             });
             let seen = known.iter().chain(&out).any(|k| k.upright == upright && (k.pos - pos).abs() <= 6.0);
             if beside && !seen {
@@ -189,7 +204,7 @@ pub fn seek(gray: &GrayImage, ink: &GrayImage, reader: &Reader, segs: &[VectorSe
         let view = View { ink, upright: line.upright, strict: true };
         let mid = (line.lo + line.hi) * 0.5;
         let start = (0..40).map(|d| mid + d as f64).find(|t| (-2..=2).any(|o| view.at(*t, line.pos + o as f64)));
-        let ticks = view.ticks(start.unwrap_or(mid), line.pos);
+        let ticks = view.ticks(start.unwrap_or(mid), line.pos, 40);
         if ticks.len() < 2 || ticks.len() > 40 {
             continue;
         }
@@ -288,7 +303,28 @@ pub fn complete(
     // The reader wants white paper.
     let gray = &normalize_scan_gray(gray);
     let mut lines = found.lines.clone();
-    lines.extend(more_lines(segs, &found.lines));
+    // The figures give the measure of the sheet: large ones, wider spaces.
+    let mut heights: Vec<f64> = dims
+        .iter()
+        .filter(|d| d.enabled)
+        .map(|d| {
+            let size = |k: usize| d.bbox.iter().map(|p| p[k]).fold(f64::MIN, f64::max) - d.bbox.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
+            size(0).min(size(1))
+        })
+        .collect();
+    heights.sort_by(f64::total_cmp);
+    let figure = heights.get(heights.len() / 2).copied().unwrap_or(14.0).clamp(8.0, 60.0);
+    let tall = found.strict || figure > 20.0;
+    // Large figures on a sheet drawn by hand: they run over the line and its
+    // ticks. Elsewhere the plain measures do.
+    let by_hand = !found.strict && figure > 20.0;
+    // By hand the numbers are less regular: every one of them must be round.
+    let round = found.readings.len() >= 5 && found.readings.iter().all(|r| chains::by_five(dims[r.dim].value_meters));
+    let found = &Chains { fives: found.fives || (by_hand && round), ..found.clone() };
+    let hole = if by_hand { (figure * 3.0).max(40.0) as usize } else { 40 };
+    // One thick tick can come out as two; those of a thin wall are apart.
+    let merge = if by_hand { (figure * 0.35).min(0.09 / found.m_per_px).max(5.0) } else { 5.0 };
+    lines.extend(more_lines(segs, &found.lines, if by_hand { (figure * 4.0).max(70.0) } else { 70.0 }));
     let (mut read, mut measured) = (0, 0);
     let mut used: Vec<String> = dims.iter().filter(|d| d.enabled).filter_map(|d| d.text_id.clone()).collect();
     for line in &lines {
@@ -297,13 +333,32 @@ pub fn complete(
         let across = |p: [f64; 2]| if line.upright { p[0] } else { p[1] };
         let mut ticks: Vec<f64> = Vec::new();
         let mut rows: Vec<[f64; 2]> = Vec::new();
-        for [t, r] in view.ticks((line.lo + line.hi) * 0.5, line.pos) {
+        let mut all = view.ticks((line.lo + line.hi) * 0.5, line.pos, hole);
+        if by_hand {
+            // As strong as those at the ends of the numbers already read.
+            let reach = (figure * 0.5).clamp(6.0, 14.0) as usize;
+            let force: Vec<usize> = all.iter().map(|p| view.strength(p[0], p[1], reach)).collect();
+            let mut sure: Vec<usize> = dims
+                .iter()
+                .filter(|d| d.enabled && (45.0..=135.0).contains(&d.orientation_deg) == line.upright)
+                .filter_map(|d| d.p1.zip(d.p2))
+                .filter(|(p, _)| (across(*p) - line.pos).abs() <= 6.0)
+                .flat_map(|(p, q)| [along(p), along(q)])
+                .filter_map(|e| all.iter().zip(&force).filter(|(p, _)| (p[0] - e).abs() <= 6.0).map(|(_, f)| *f).max())
+                .collect();
+            sure.sort_unstable();
+            if let Some(least) = sure.get(sure.len() / 2).map(|f| *f as f64 * 0.6) {
+                let mut keep = force.iter().map(|f| *f as f64 >= least);
+                all.retain(|_| keep.next().unwrap_or(true));
+            }
+        }
+        for [t, r] in all {
             rows.push([t, r]);
             if folds.iter().any(|f| f.0 != line.upright && (f.1 - t).abs() <= 7.0) {
                 continue;
             }
             match ticks.last_mut() {
-                Some(last) if t - *last <= 5.0 => *last = (*last + t) * 0.5,
+                Some(last) if t - *last <= merge => *last = (*last + t) * 0.5,
                 _ => ticks.push(t),
             }
         }
@@ -324,7 +379,8 @@ pub fn complete(
                 let (a, b) = (ticks[i], ticks[j]);
                 let px = b - a;
                 // Only the ends of an overall dimension count.
-                let wanted = if whole_line { i == 0 && j == ticks.len() - 1 && px >= 100.0 } else { j - i <= 3 && px >= 8.0 };
+                let whole = i == 0 && j == ticks.len() - 1 && px >= 100.0;
+                let wanted = if whole_line { whole || (by_hand && j == i + 1 && px >= 40.0) } else { j - i <= 3 && px >= 8.0 };
                 if !wanted || covered(a, b, &done) {
                     continue;
                 }
@@ -344,25 +400,44 @@ pub fn complete(
                     // Where the line passes there, if it is not quite level.
                     let row = |t: f64| rows.iter().min_by(|p, q| (p[0] - t).abs().total_cmp(&(q[0] - t).abs())).map_or(line.pos, |p| p[1]);
                     let here = ChainLine { pos: if found.strict { ((row(a) + row(b)) * 0.5).round() } else { line.pos }, ..line.clone() };
-                    let boxes = near.iter().map(|&i| aabb(&texts[i])).chain(ink_box(ink, &here, a, b, found.strict));
+                    let boxes = near.iter().map(|&i| aabb(&texts[i])).chain(ink_box(ink, &here, a, b, tall));
                     for bx in boxes {
                         words.extend(read_box(gray, reader, bx, line.upright));
+                    }
+                    // Too narrow for its number, which stands above the ticks.
+                    if by_hand && j == i + 1 && px < figure * 1.6 {
+                        let (t0, t1) = (mid - figure * 1.3, mid + figure * 1.3);
+                        let (r0, r1) = (here.pos - figure * 1.65, here.pos - figure * 0.45);
+                        let bx = if line.upright { [r0, t0, r1, t1] } else { [t0, r0, t1, r1] };
+                        words.extend(read_box(gray, reader, bx.map(|v| v.max(0.0)), line.upright));
                     }
                 }
                 // The number most readings agree on; one put right counts less.
                 let mut votes: Vec<(f64, usize)> = Vec::new();
-                for (v, plain) in words.iter().filter_map(|w| number_for(w, px, found.m_per_px)) {
-                    if !believable(v, px, found) {
-                        continue;
-                    }
+                let read_as = |w: &String| {
+                    let good = |v: &(f64, bool)| believable(v.0, px, found);
+                    number_for(w, px, found.m_per_px).filter(good).or_else(|| {
+                        let w = turned(w).filter(|_| line.upright && by_hand)?;
+                        number_for(&w, px, found.m_per_px).map(|(v, _)| (v, false)).filter(good)
+                    })
+                };
+                for (v, plain) in words.iter().filter_map(read_as) {
                     let weight = if plain { 3 } else { 1 };
                     match votes.iter_mut().find(|x| (x.0 - v).abs() < 0.004) {
                         Some(x) => x.1 += weight,
                         None => votes.push((v, weight)),
                     }
                 }
+                // Always the same round number, though drawn a little out of scale.
+                if votes.is_empty() && found.fives && by_hand && j == i + 1 && words.len() >= 3 {
+                    let same = words.iter().all(|w| *w == words[0]) && words[0].len() == 3;
+                    let v = words[0].parse::<f64>().map_or(0.0, |v| v / 100.0);
+                    if same && chains::by_five(v) && (v / (px * found.m_per_px) - 1.0).abs() <= 0.1 {
+                        votes.push((v, 2));
+                    }
+                }
                 let best = votes.into_iter().filter(|v| v.1 >= 2).max_by_key(|v| v.1);
-                if best.is_some() || j == i + 1 || whole_line {
+                if best.is_some() || if whole_line { whole } else { j == i + 1 } {
                     stretches.push(Stretch { a, b, best, near });
                 }
             }
@@ -415,6 +490,35 @@ pub fn complete(
             });
         }
     }
+    // The whole of a chain whose numbers were all read is their sum.
+    let ends = |d: &DimensionConstraint| {
+        let upright = (45.0..=135.0).contains(&d.orientation_deg);
+        d.p1.zip(d.p2).filter(|_| d.enabled).map(|(p, q)| {
+            let k = usize::from(upright);
+            (upright, p[1 - k], p[k].min(q[k]), p[k].max(q[k]))
+        })
+    };
+    let known: Vec<((bool, f64, f64, f64), f64)> =
+        dims.iter().filter(|d| d.raw_text != chains::MEASURED).filter_map(|d| Some((ends(d)?, d.value_meters))).collect();
+    for d in dims.iter_mut().filter(|d| d.raw_text == chains::MEASURED) {
+        let Some((upright, pos, lo, hi)) = ends(d) else { continue };
+        let sum = known.iter().filter(|k| k.0 .0 == upright && (k.0 .1 - pos).abs() > 6.0).find_map(|first| {
+            let mut row: Vec<_> = known
+                .iter()
+                .filter(|k| k.0 .0 == upright && (k.0 .1 - first.0 .1).abs() <= 6.0 && k.0 .2 >= lo - 12.0 && k.0 .3 <= hi + 12.0)
+                .collect();
+            row.sort_by(|a, b| a.0 .2.total_cmp(&b.0 .2));
+            let joined = row.windows(2).all(|w| (w[1].0 .2 - w[0].0 .3).abs() <= 8.0);
+            let full = row.len() >= 2 && row[0].0 .2 <= lo + 12.0 && row[row.len() - 1].0 .3 >= hi - 12.0;
+            (joined && full).then(|| row.iter().map(|k| k.1).sum::<f64>())
+        });
+        if let Some(sum) = sum.filter(|s| (s / d.value_meters - 1.0).abs() <= 0.08) {
+            d.raw_text = format!("{sum:.2}");
+            (d.raw_value, d.value_meters) = (sum, sum);
+            read += 1;
+            measured -= 1;
+        }
+    }
     texts.retain_mut(|t| {
         if t.source != "ocr" || used.contains(&t.id) {
             // Kept in the list: the drawing leaves out those that became dimensions.
@@ -445,6 +549,7 @@ const WORDS: &[&str] = &[
     "LOGGIA", "CAMERA", "LETTO", "CUCINA", "BAGNO", "SOGGIORNO", "PRANZO", "TINELLO", "INGRESSO", "CORRIDOIO", "DISIMPEGNO",
     "RIPOSTIGLIO", "STUDIO", "CANTINA", "GARAGE", "AUTORIMESSA", "MAGAZZINO", "DEPOSITO", "LAVANDERIA", "UFFICIO", "NEGOZIO",
     "SCALA", "NORD", "COPERTURA", "FONDAZIONI", "ANDRONE", "ATRIO", "VERANDA", "SALA", "SALONE", "GRANAIO", "SOFFITTA",
+    "STIRERIA", "AMPLIAMENTO", "ESISTENTE", "ANTIBAGNO", "GUARDAROBA", "DISPENSA", "CENTRALE", "TERMICA", "TETTOIA",
 ];
 
 /// Cost of taking one capital for another: half when they look alike by hand.
@@ -504,6 +609,14 @@ pub fn word(read: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upright_number_may_be_upside_down() {
+        assert_eq!(turned("099").as_deref(), Some("660"));
+        assert_eq!(turned("0.60").as_deref(), Some("090"));
+        assert_eq!(turned("625"), None);
+        assert_eq!(number_for("090", 381.5, 0.0105738), Some((3.9, false)));
+    }
 
     #[test]
     fn the_length_tells_a_spoiled_first_figure() {

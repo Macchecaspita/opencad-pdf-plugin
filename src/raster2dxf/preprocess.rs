@@ -420,7 +420,7 @@ fn sliding_min_1d(src: &[u8], dst: &mut [u8], r: usize) {
     }
 }
 
-fn morph_dilate_box(img: &GrayImage, radius: usize) -> GrayImage {
+pub(crate) fn morph_dilate_box(img: &GrayImage, radius: usize) -> GrayImage {
     let (w, h) = (img.w, img.h);
     let mut tmp = vec![0u8; w * h];
     for y in 0..h {
@@ -442,7 +442,7 @@ fn morph_dilate_box(img: &GrayImage, radius: usize) -> GrayImage {
     GrayImage { w, h, data: out }
 }
 
-fn morph_erode_box(img: &GrayImage, radius: usize) -> GrayImage {
+pub(crate) fn morph_erode_box(img: &GrayImage, radius: usize) -> GrayImage {
     let (w, h) = (img.w, img.h);
     let mut tmp = vec![0u8; w * h];
     for y in 0..h {

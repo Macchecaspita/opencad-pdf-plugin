@@ -12,6 +12,23 @@ del rilascio.
 
 ## [Non rilasciato]
 
+### Aggiunto
+
+- **Raster2DXF Metrico**: sui fogli disegnati con un solo spessore di linea i muri vengono
+  riconosciuti dalla forma, cioè coppie di linee chiuse alle estremità. Porte e finestre sono
+  le interruzioni tra un tratto e l'altro.
+- **Raster2DXF Metrico**: le zone ombreggiate in grigio vengono tolte prima della lettura.
+- **Raster2DXF Metrico**: i pavimenti a piastrelle vanno sul layer `RETINI`.
+- **Raster2DXF Metrico**: il totale di una catena di quote, se non si legge, è ricavato dalla somma.
+
+### Corretto
+
+- **Raster2DXF Metrico**: le cifre che toccano la linea di quota non creano più tacche false
+  con tante piccole quote segnate `~`.
+- **Raster2DXF Metrico**: letti i numeri scritti grandi, quelli verticali che il lettore
+  prendeva capovolti e gli spessori scritti sopra tratti molto corti.
+- **Raster2DXF Metrico**: tolte dal disegno anche le vecchie linee delle quote più esterne.
+
 ## [0.8.0] - 2026-12-29
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.7.0.

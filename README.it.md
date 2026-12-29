@@ -141,7 +141,9 @@ inserire; di solito vanno bene i valori proposti.
   muri, scale, finestre e porte vale per scansioni e foto; le linee prese direttamente da
   un PDF vettoriale vanno tutte su `MURI`. Se i muri sono disegnati con tratti più grossi
   del resto, sono riconosciuti dallo spessore: porte e finestre si cercano nelle loro
-  interruzioni, e assi e tratteggi vanno su `CARTIGLIO`. Le scansioni piccole vengono
+  interruzioni, e assi e tratteggi vanno su `CARTIGLIO`. Se lo spessore è uno solo, i muri
+  sono le coppie di linee chiuse alle estremità. Le zone ombreggiate in grigio vengono tolte
+  prima della lettura e i pavimenti a piastrelle vanno su `RETINI`. Le scansioni piccole vengono
   ingrandite prima della lettura, ma una scansione più grande dà un risultato migliore.
   Le porte e le finestre trovate così sono blocchi, uno per ogni tipo uguale.
 - **Quote e testi**: le quote lette che concordano con la scala diventano quote del CAD, con

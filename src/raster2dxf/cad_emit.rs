@@ -387,7 +387,7 @@ pub fn emit_to_host(
     }
 
     // 0. Hatches first: the lines are drawn over them.
-    if !out.hatches.is_empty() {
+    if !out.hatches.is_empty() || sr.solved_segments.iter().any(|s| s.layer == hatch::LAYER) {
         ensure_prototipo_layer(host, hatch::LAYER, 8, None);
     }
     ents.extend(hatch_entities(out, offset_x_m, offset_y_m).into_iter().map(|h| EntityType::Hatch(Box::new(h))));
@@ -420,7 +420,7 @@ pub fn emit_to_host(
             continue;
         }
         let layer = match seg.layer.as_str() {
-            "MURI" | "FINESTRE" | "PORTE" | "SCALE" | furniture::LAYER | sheet::LAYER => seg.layer.clone(),
+            "MURI" | "FINESTRE" | "PORTE" | "SCALE" | furniture::LAYER | hatch::LAYER | sheet::LAYER => seg.layer.clone(),
             _ => "MURI".to_string(),
         };
         let mut l = Line::new();
