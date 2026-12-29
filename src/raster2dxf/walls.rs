@@ -1664,9 +1664,40 @@ fn build_with(gray: &GrayImage, k: &Dark, axes: &[Bar], texts: &[[f64; 4]], wide
 /// apart. Which of `b` they are, and the box of each flight, with 1 if its
 /// treads are upright.
 fn flights(b: &[Bar], z: f64) -> (Vec<bool>, Vec<[f64; 5]>) {
+    // The line along the middle of the stairs cuts the treads: whole again.
+    let mut order: Vec<usize> = (0..b.len()).filter(|i| b[*i].len() <= 140.0 * z).collect();
+    order.sort_by(|x, y| b[*x].lo.total_cmp(&b[*y].lo));
+    let mut rows: Vec<(Bar, Vec<usize>)> = Vec::new();
+    for i in order {
+        let o = &b[i];
+        match rows.iter_mut().find(|r| r.0.up == o.up && (r.0.pos - o.pos).abs() <= 1.5 * z && o.lo - r.0.hi <= 4.0 * z) {
+            Some(r) => {
+                r.0.hi = r.0.hi.max(o.hi);
+                r.1.push(i);
+            }
+            None => rows.push((o.clone(), vec![i])),
+        }
+    }
+    let mut all = b.to_vec();
+    rows.retain(|r| r.1.len() > 1);
+    all.extend(rows.iter().map(|r| r.0.clone()));
+    let (mut tread, boxes) = steps(&all, z);
+    for (n, r) in rows.iter().enumerate() {
+        if tread[b.len() + n] {
+            for i in &r.1 {
+                tread[*i] = true;
+            }
+        }
+    }
+    tread.truncate(b.len());
+    (tread, boxes)
+}
+
+/// `flights` of lines that are whole.
+fn steps(b: &[Bar], z: f64) -> (Vec<bool>, Vec<[f64; 5]>) {
     let mut tread = vec![false; b.len()];
     let mut boxes = Vec::new();
-    let mut order: Vec<usize> = (0..b.len()).filter(|i| (22.0 * z..=140.0 * z).contains(&b[*i].len())).collect();
+    let mut order: Vec<usize> = (0..b.len()).filter(|i| (30.0 * z..=140.0 * z).contains(&b[*i].len())).collect();
     order.sort_by(|x, y| b[*x].pos.total_cmp(&b[*y].pos));
     for &i in &order {
         if tread[i] {
@@ -1706,7 +1737,31 @@ fn flights(b: &[Bar], z: f64) -> (Vec<bool>, Vec<[f64; 5]>) {
             // Mostly without holes in the row.
             if seen >= 5 && (at - b[i].pos) / step <= seen as f64 * 1.6 {
                 let (lo, hi) = (set.iter().map(|s| b[*s].lo).fold(f64::MAX, f64::min), set.iter().map(|s| b[*s].hi).fold(f64::MIN, f64::max));
-                boxes.push(if b[i].up { [b[i].pos, lo, at, hi, 1.0] } else { [lo, b[i].pos, hi, at, 0.0] });
+                // One more step on either side, even drawn short.
+                let (mut from, mut to) = (b[i].pos, at);
+                for way in [-1.0, 1.0] {
+                    loop {
+                        let next = if way < 0.0 { from } else { to } + way * step;
+                        let more: Vec<usize> = (0..b.len())
+                            .filter(|n| {
+                                let o = &b[*n];
+                                o.up == b[i].up
+                                    && (o.pos - next).abs() <= step * 0.16
+                                    && o.lo >= lo - 7.0 * z
+                                    && o.hi <= hi + 7.0 * z
+                                    && o.len() >= (hi - lo) * 0.6
+                            })
+                            .collect();
+                        let Some(n) = more.first() else { break };
+                        if way < 0.0 {
+                            from = b[*n].pos;
+                        } else {
+                            to = b[*n].pos;
+                        }
+                        set.extend(more);
+                    }
+                }
+                boxes.push(if b[i].up { [from, lo, to, hi, 1.0] } else { [lo, from, hi, to, 0.0] });
                 for s in set {
                     tread[s] = true;
                 }
@@ -1788,6 +1843,7 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
             n += 1;
         }
     }
+    let faces: Vec<Bar> = found.iter().filter(|f| f.0 == Kind::Wall).map(|f| f.1.clone()).collect();
     found.retain(|(kind, b)| {
         if *kind != Kind::Wall {
             return true;
@@ -1795,7 +1851,14 @@ pub fn rebuild(segs: &mut Vec<VectorSegment>, gray: &GrayImage, texts: &[[f64; 4
         // Also those that came out shorter than their step.
         !climbs.iter().any(|c| {
             let (a, z, lo, hi) = if b.up { (c[0], c[2], c[1], c[3]) } else { (c[1], c[3], c[0], c[2]) };
-            b.up == (c[4] > 0.5) && b.pos > a + 4.0 && b.pos < z - 4.0 && b.lo >= lo - 5.0 && b.hi <= hi + 5.0
+            // At its ends, a wall has its other face outside.
+            let ends = |out: f64| {
+                faces.iter().any(|o| {
+                    o.up == b.up && (4.0..=27.0).contains(&((o.pos - b.pos) * out)) && o.hi.min(b.hi) - o.lo.max(b.lo) >= b.len() * 0.6
+                })
+            };
+            let edge = if b.pos <= a + 4.0 { ends(-1.0) } else { b.pos >= z - 4.0 && ends(1.0) };
+            b.up == (c[4] > 0.5) && !edge && b.pos > a - 4.0 && b.pos < z + 4.0 && b.lo >= lo - 5.0 && b.hi <= hi + 5.0
         })
     });
     let cut = (cuts[0].0 * cuts[1].0).sqrt();
@@ -2129,6 +2192,20 @@ mod tests {
         assert!(tread[..8].iter().all(|t| *t));
         assert!(!tread[8..].iter().any(|t| *t));
         assert_eq!(boxes.len(), 1);
+        // The first one is drawn short.
+        b[0].lo = 65.0;
+        let (tread, boxes) = flights(&b, 1.0);
+        assert!(tread[0]);
+        assert_eq!(boxes[0][1], 100.0);
+        // The others are cut in two.
+        for i in [2, 3, 4, 6] {
+            b[i].hi = 80.0;
+            let rest = Bar { lo: 80.0, hi: 120.0, ..b[i].clone() };
+            b.push(rest);
+        }
+        let (tread, boxes) = flights(&b, 1.0);
+        assert!(tread[..8].iter().chain(&tread[14..]).all(|t| *t));
+        assert_eq!((boxes[0][1], boxes[0][3]), (100.0, 226.0));
     }
 
     #[test]
