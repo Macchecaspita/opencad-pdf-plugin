@@ -12,6 +12,16 @@ del rilascio.
 
 ## [Non rilasciato]
 
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.4.
+
+### Modificato
+
+- **Raster2DXF Metrico**: sulle scansioni disegnate con due penne, una grossa per i muri e
+  una sottile per il resto, i muri sono riconosciuti dallo spessore dei tratti. Escono
+  dritti e interi, con gli angoli chiusi.
+- **Raster2DXF Metrico**: sugli stessi fogli porte e finestre sono cercate nelle
+  interruzioni dei muri, e assi, tratteggi e segni di sezione vanno su `CARTIGLIO`.
+  I fogli con un solo spessore sono letti come prima.
 ## [0.6.4] - 2026-12-29
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.1.

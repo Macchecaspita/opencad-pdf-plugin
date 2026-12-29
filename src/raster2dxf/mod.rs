@@ -18,6 +18,7 @@ pub mod reread;
 pub mod sheet;
 pub mod solver;
 pub mod vectorizer;
+pub mod walls;
 
 use std::collections::BTreeMap;
 
@@ -460,6 +461,15 @@ pub fn process_bytes(
             }
         }
     }
+    // Walls told by the thickness of their strokes, on sheets that have two.
+    let by_weight = opts.enable_ai_refiner && opts.classify_layers && used_mode == VectorMode::Skeleton;
+    let mut rebuilt = false;
+    let recount = |segments: &[VectorSegment], counts: &mut BTreeMap<String, usize>| {
+        for layer in ["MURI", "SCALE", "FINESTRE", "PORTE", sheet::LAYER] {
+            counts.insert(layer.to_string(), segments.iter().filter(|s| s.enabled && s.layer == layer).count());
+        }
+    };
+    let weight_note = "Muri, porte e finestre riconosciuti dallo spessore dei tratti";
     // Dimensions measured on the ink between their ticks, when enough agree.
     let mut agreed = None;
     if solve_cfg.manual_scale_m_per_px.is_none() && opts.known_scale_denom.is_none() && used_mode != VectorMode::PdfVector {
@@ -480,24 +490,38 @@ pub fn process_bytes(
             solve_cfg.manual_scale_m_per_px = Some(found.m_per_px);
             if opts.classify_layers && opts.separate_drawn_dim_lines {
                 let (mut aside, folds) = chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px);
-                aside += chains::set_loose_aside(&mut segments, &ink);
-                let joined = chains::bridge(&mut segments, &ink);
-                if joined > 0 {
-                    ai_summary.push(format!("{joined} interruzioni dei muri chiuse seguendo l'inchiostro"));
+                rebuilt = by_weight && walls::rebuild(&mut segments, &doc.gray).is_some();
+                if rebuilt {
+                    aside += chains::set_aside(&mut segments, &found.lines, doc.width_px, doc.height_px).0;
+                    ai_summary.push(weight_note.to_string());
+                } else {
+                    aside += chains::set_loose_aside(&mut segments, &ink);
+                    let joined = chains::bridge(&mut segments, &ink);
+                    if joined > 0 {
+                        ai_summary.push(format!("{joined} interruzioni dei muri chiuse seguendo l'inchiostro"));
+                    }
                 }
                 let (reread, measured) =
                     reread::complete(&doc.gray, &ink, reader, &found, &segments, &folds, &mut dimensions, &mut texts);
                 ai_summary.push(format!("{reread} quote rilette sulle tacche, {measured} non leggibili e misurate (segnate ~)"));
                 if aside > 0 {
                     ai_summary.push(format!("{aside} linee di quota, titolo e pieghe sul layer CARTIGLIO"));
-                    for layer in ["MURI", "SCALE", "FINESTRE", "PORTE", sheet::LAYER] {
-                        let n = segments.iter().filter(|s| s.enabled && s.layer == layer).count();
-                        layer_counts.insert(layer.to_string(), n);
-                    }
                 }
+                recount(&segments, &mut layer_counts);
             }
             agreed = Some(format!("Scala da {} quote concordi su {read} lette", found.readings.len()));
         }
+    }
+    if by_weight && !rebuilt && walls::rebuild(&mut segments, &doc.gray).is_some() {
+        ai_summary.push(weight_note.to_string());
+        recount(&segments, &mut layer_counts);
+        // The lines the dimensions were tied to are others now.
+        for d in &mut dimensions {
+            if d.segment_id.as_ref().is_some_and(|id| !segments.iter().any(|s| &s.id == id)) {
+                d.segment_id = None;
+            }
+        }
+        dimensions = solver::link_dimensions_to_segments(&dimensions, &segments, false, None);
     }
     let (detected_scale, detected_paper_mm) = ocr_text::detect_sheet_scale_and_paper(&texts);
     let has_sheet_scale_and_paper = opts.known_scale_denom.or(detected_scale).is_some()

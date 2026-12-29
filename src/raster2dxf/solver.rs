@@ -326,7 +326,10 @@ fn weld_endpoints(segments: &[&VectorSegment], snap_px: f64) -> (Vec<[f64; 2]>, 
                 if ok {
                     'chk: for &i in sa {
                         for &j in sb {
-                            if segments_are_parallel_offset(segments[i], segments[j], 2.2) {
+                            // A thin line of the sheet does not bend a wall traced by its weight.
+                            let (a, b) = (segments[i], segments[j]);
+                            let stray = |s: &VectorSegment, o: &VectorSegment| s.layer == crate::raster2dxf::sheet::LAYER && o.source == "weight";
+                            if stray(a, b) || stray(b, a) || segments_are_parallel_offset(a, b, 2.2) {
                                 ok = false;
                                 break 'chk;
                             }

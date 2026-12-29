@@ -134,7 +134,9 @@ inserire; di solito vanno bene i valori proposti.
   per la cornice del foglio, il cartiglio e, sulle tavole quotate, titolo e linee di quota
   esterne. La divisione tra
   muri, scale, finestre e porte vale per scansioni e foto; le linee prese direttamente da
-  un PDF vettoriale vanno tutte su `MURI`.
+  un PDF vettoriale vanno tutte su `MURI`. Se i muri sono disegnati con tratti più grossi
+  del resto, sono riconosciuti dallo spessore: porte e finestre si cercano nelle loro
+  interruzioni, e assi e tratteggi vanno su `CARTIGLIO`.
 - **Quote e testi**: le quote lette che concordano con la scala diventano quote del CAD, con
   il numero scritto sul foglio; quelle con `~` davanti sono misurate, perché il numero non
   si leggeva. Le linee di quota disegnate
