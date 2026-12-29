@@ -668,6 +668,54 @@ fn seek(g: &mut Group, gray: &GrayImage, stops: &[&VectorSegment]) {
     }
 }
 
+/// Squares between the two faces of the walls, openings included. The openings
+/// tell how thick a wall is; without them nothing is marked.
+fn bodies(grid: &Grid, segs: &[VectorSegment]) -> Vec<bool> {
+    // Upright or not, place, start, end, whether of an opening.
+    let faces: Vec<(bool, f64, f64, f64, bool)> = segs
+        .iter()
+        .filter(|s| s.enabled && s.source == "weight" && matches!(s.layer.as_str(), "MURI" | "FINESTRE" | "PORTE"))
+        .filter_map(|s| {
+            let (dx, dy) = ((s.x2 - s.x1).abs(), (s.y2 - s.y1).abs());
+            let open = s.layer != "MURI";
+            if dx < 0.5 && dy > 1.0 {
+                Some((true, s.x1, s.y1.min(s.y2), s.y1.max(s.y2), open))
+            } else if dy < 0.5 && dx > 1.0 {
+                Some((false, s.y1, s.x1.min(s.x2), s.x1.max(s.x2), open))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let pairs = || {
+        faces.iter().enumerate().flat_map(|(i, a)| faces[i + 1..].iter().map(move |b| (a, b))).filter(|(a, b)| a.0 == b.0)
+    };
+    let same = |a: &(bool, f64, f64, f64, bool), b: &(bool, f64, f64, f64, bool)| {
+        a.4 && b.4 && (a.2 - b.2).abs() < 1.0 && (a.3 - b.3).abs() < 1.0
+    };
+    let thick = pairs().filter(|(a, b)| same(a, b)).map(|(a, b)| (a.1 - b.1).abs()).fold(0.0, f64::max);
+    let mut body = vec![false; grid.w * grid.h];
+    for (a, b) in pairs() {
+        let (lo, hi) = (a.2.max(b.2), a.3.min(b.3));
+        if (a.1 - b.1).abs() > thick * 1.15 || hi <= lo {
+            continue;
+        }
+        // The wall goes on beside an opening, even where its faces were lost.
+        let more = if same(a, b) { thick * 1.5 } else { 0.0 };
+        let step = grid.cell * 0.5;
+        let (r0, r1) = (a.1.min(b.1), a.1.max(b.1));
+        for i in 0..=((hi - lo + more * 2.0) / step) as usize {
+            for j in 0..=((r1 - r0) / step) as usize {
+                let (t, r) = (lo - more + i as f64 * step, r0 + j as f64 * step);
+                if let Some(c) = if a.0 { grid.at(r, t) } else { grid.at(t, r) } {
+                    body[c] = true;
+                }
+            }
+        }
+    }
+    body
+}
+
 /// The areas filled by `groups`. The lines on `segs` bound them; those of
 /// the groups that make no area go back to `segs`, on `layer` if given.
 pub fn areas(mut groups: Vec<Group>, segs: &mut Vec<VectorSegment>, gray: &GrayImage, layer: Option<&str>) -> Vec<HatchArea> {
@@ -698,6 +746,7 @@ pub fn areas(mut groups: Vec<Group>, segs: &mut Vec<VectorSegment>, gray: &GrayI
             None => sets.push(vec![g]),
         }
     }
+    let body = bodies(&grid, segs);
     let mut out: Vec<(Vec<usize>, Vec<(f64, f64, Vec<VectorSegment>)>)> = Vec::new();
     for set in sets {
         let gap = set.iter().map(|g| g.gap).fold(0.0, f64::max);
@@ -770,7 +819,19 @@ pub fn areas(mut groups: Vec<Group>, segs: &mut Vec<VectorSegment>, gray: &GrayI
                 continue;
             }
             let all = if part.len() as f64 * cell * cell >= gap * gap * 5.0 { grid.enclosed(&part, &fence) } else { None };
-            whole.push((all.unwrap_or(part), dirs));
+            let mut all = all.unwrap_or(part);
+            // A pavement stops at the wall; a wall may be hatched itself.
+            let within = all.iter().filter(|c| body[**c]).count();
+            if within > 0 && within * 5 < all.len() * 2 {
+                let mut free = vec![false; body.len()];
+                for c in all.iter().filter(|c| !body[**c]) {
+                    free[*c] = true;
+                }
+                if let Some(p) = grid.parts(&free).into_iter().max_by_key(|p| p.len()) {
+                    all = p;
+                }
+            }
+            whole.push((all, dirs));
         }
         let parts = whole;
         let steps: Vec<(f64, f64)> = set.iter().map(|g| (g.angle, g.gap)).collect();
@@ -927,6 +988,31 @@ mod tests {
             }
             assert!((a.lines[0].gap / gap - 1.0).abs() < 0.01 && angle_diff_deg(a.lines[0].angle_deg, angle) < 0.5);
         }
+    }
+
+    #[test]
+    fn a_pavement_stops_at_the_wall_beside_it() {
+        // The hatch runs into an opening of the wall above it.
+        let mut segs = fill([100.0, 100.0, 500.0, 220.0], 45.0, 16.0);
+        let hatch = segs.len();
+        for (layer, x1, x2) in [("MURI", 60.0, 250.0), ("PORTE", 250.0, 330.0), ("MURI", 330.0, 540.0)] {
+            for y in [100.0, 122.0] {
+                let mut s = seg(x1, y, x2, y);
+                s.layer = layer.into();
+                s.source = "weight".into();
+                segs.push(s);
+            }
+        }
+        for s in &mut segs[..hatch] {
+            s.enabled = true;
+        }
+        let gray = GrayImage::new(700, 400, 255);
+        let groups = take(&mut segs);
+        let areas = areas(groups, &mut segs, &gray, Some("CARTIGLIO"));
+        assert_eq!(areas.len(), 1);
+        let ring = &areas[0].rings[0];
+        assert!(!inside(ring, 290.0, 111.0) && !inside(ring, 150.0, 111.0), "{ring:?}");
+        assert!(inside(ring, 290.0, 170.0));
     }
 
     #[test]
