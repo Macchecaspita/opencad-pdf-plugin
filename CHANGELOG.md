@@ -3,7 +3,7 @@
 Tutte le modifiche rilevanti di PDF Tools sono annotate qui.
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/).
 Numerazione: [Semantic Versioning](https://semver.org/lang/it/) —
-le versioni `0.x.y` erano iniziali, ancora in fase di test.
+le versioni `0.x.y` sono iniziali, ancora in fase di test.
 
 Le note di ogni release su GitHub vengono prese automaticamente dalla sezione
 della versione corrispondente. Scrivi le novità sotto **[Non rilasciato]**:
@@ -12,7 +12,12 @@ del rilascio.
 
 ## [Non rilasciato]
 
-> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 1.0.0.
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.4.
+>
+> Sostituisce la 1.0.0, ritirata poco dopo la pubblicazione, e ne contiene le novità: la
+> numerazione riprende da 0.x perché il plugin è ancora in fase di test. Chi ha la 1.0.0
+> deve scegliere la 0.7.0 a mano, perché il numero è più basso.
+> Il file per macOS può essere aggiunto alla release dopo quelli per Windows e Linux.
 
 ### Aggiunto
 
@@ -20,6 +25,14 @@ del rilascio.
   retini del CAD sul nuovo layer `RETINI`, ognuno chiuso nel proprio contorno.
 - **Raster2DXF Metrico**: i muri pieni in nero sono letti dal loro contorno.
 
+### Modificato
+
+- **Raster2DXF Metrico**: sulle scansioni disegnate con due penne, una grossa per i muri e
+  una sottile per il resto, i muri sono riconosciuti dallo spessore dei tratti. Escono
+  dritti e interi, con gli angoli chiusi.
+- **Raster2DXF Metrico**: sugli stessi fogli porte e finestre sono cercate nelle
+  interruzioni dei muri, e assi, tratteggi e segni di sezione vanno su `CARTIGLIO`.
+  I fogli con un solo spessore sono letti come prima.
 ### Corretto
 
 - **Raster2DXF Metrico**: i muri esterni sono più completi, e i tramezzi molto più sottili
@@ -53,21 +66,6 @@ del rilascio.
 - **Raster2DXF Metrico**: sui fogli con i muri a tratto grosso, i tratteggi obliqui vanno su
   `CARTIGLIO` o `RETINI`, e non più su `MURI`.
 
-## [1.0.0] - 2026-12-29
-
-> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.6.4.
->
-> Prima versione completa: da qui la numerazione passa da 0.x a 1.0.
-> Il file per macOS può essere aggiunto alla release dopo quelli per Windows e Linux.
-
-### Modificato
-
-- **Raster2DXF Metrico**: sulle scansioni disegnate con due penne, una grossa per i muri e
-  una sottile per il resto, i muri sono riconosciuti dallo spessore dei tratti. Escono
-  dritti e interi, con gli angoli chiusi.
-- **Raster2DXF Metrico**: sugli stessi fogli porte e finestre sono cercate nelle
-  interruzioni dei muri, e assi, tratteggi e segni di sezione vanno su `CARTIGLIO`.
-  I fogli con un solo spessore sono letti come prima.
 
 ## [0.6.4] - 2026-12-29
 
