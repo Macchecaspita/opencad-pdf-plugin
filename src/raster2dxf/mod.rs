@@ -11,6 +11,7 @@ pub mod cad_emit;
 pub mod chains;
 pub mod classifier;
 pub mod hatch;
+pub mod level;
 pub mod oblique;
 pub mod ocr_text;
 pub mod preprocess;

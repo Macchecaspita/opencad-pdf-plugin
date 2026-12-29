@@ -26,6 +26,11 @@ del rilascio.
   dei muri esterni non finiscono più su `CARTIGLIO`.
 - **Raster2DXF Metrico**: le porte sono riconosciute anche dall'anta aperta e dall'arco,
   se le facce del muro non si interrompono.
+- **Raster2DXF Metrico**: le scansioni storte di pochi decimi di grado vengono raddrizzate.
+  Prima le due facce dei muri lunghi non combaciavano e il muro usciva a pezzi.
+- **Raster2DXF Metrico**: porte e finestre sono cercate anche sull'inchiostro delle due
+  facce del muro. Se ne perdono meno, e una linea di sezione non divide più una finestra.
+- **Raster2DXF Metrico**: tabelle e note lontane dalla casa finiscono meno spesso su `MURI`.
 - **Raster2DXF Metrico**: una scala che darebbe muri spessi metri o millimetri viene
   corretta: l'unità delle quote era letta male.
 - **Raster2DXF Metrico**: le scansioni piccole (lato lungo sotto 1400 pixel) sono ingrandite

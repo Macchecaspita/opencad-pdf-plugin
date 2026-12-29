@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use image::imageops::FilterType;
 
-use crate::raster2dxf::{normalize_angle_deg, DetectedText, VectorSegment};
+use crate::raster2dxf::{level, normalize_angle_deg, DetectedText, VectorSegment};
 
 /// 8-bit grayscale image, row-major (row 0 at top), `0 = black`, `255 = white`.
 #[derive(Debug, Clone)]
@@ -271,7 +271,7 @@ pub fn load_file_bytes(
         let is_vector = pdf_segments.len() >= 4 && !is_scan;
         let mut deskew_angle = 0.0;
         if !is_vector && deskew {
-            deskew_angle = estimate_deskew_angle(&gray, 7.0);
+            deskew_angle = level::tilt(&gray, estimate_deskew_angle(&gray, 7.0), 7.0);
             if deskew_angle.abs() > 0.05 {
                 gray = rotate_gray_white_bg(&gray, deskew_angle);
                 rotate_texts(&mut pdf_texts, gray.w, gray.h, deskew_angle);
@@ -328,7 +328,7 @@ pub fn load_file_bytes(
     let mut gray = rgba_to_gray(w, h, rgba_img.as_raw());
     let mut deskew_angle = 0.0;
     if deskew {
-        deskew_angle = estimate_deskew_angle(&gray, 7.0);
+        deskew_angle = level::tilt(&gray, estimate_deskew_angle(&gray, 7.0), 7.0);
         if deskew_angle.abs() > 0.05 {
             gray = rotate_gray_white_bg(&gray, deskew_angle);
         }
