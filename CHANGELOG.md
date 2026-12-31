@@ -12,6 +12,27 @@ del rilascio.
 
 ## [Non rilasciato]
 
+> Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.9.0.
+> Il file per macOS può essere aggiunto alla release dopo quelli per Windows e Linux.
+>
+> **PDF Tools torna a occuparsi solo dei PDF**, come in origine. Chi usa ancora le funzioni
+> raster può restare alla 0.9.0.
+
+### Rimosso
+
+- **Scheda Plan2DXF**, con tutti i comandi `P2D_`: Importa disegno, Impara, Dimentica, Scala,
+  Raster2DXF Metrico, Fillet R=0, Chiudi angoli e Calibra 2 punti. Il motore di Plan2DXF resta
+  nel progetto [opencad-plan2dxf](https://github.com/Macchecaspita/opencad-plan2dxf).
+- **Scheda Raster** e il comando **Inserisci immagine** (`PT_IMAGE`).
+- Il modello per la lettura delle scritte: il plugin è molto più leggero.
+
+### Da sapere
+
+- La scheda **PDF** e i suoi strumenti non cambiano.
+- I disegni già fatti con le funzioni rimosse restano validi: muri, quote e immagini sono
+  normali entità del CAD.
+- `PT_PATH` e `PT_FIND`, per ricollegare i file spostati, restano come comandi da tastiera.
+
 ## [0.9.0] - 2026-12-29
 
 > Richiede **Open CAD Studio v2026.53** (Plugin API 108), come la 0.8.0.

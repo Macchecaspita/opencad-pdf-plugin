@@ -1,8 +1,8 @@
 [plugin]
 id = "opencad.pdftools"
 name = "PDF Tools"
-version = "0.9.0"
-description = "PDF pages as images: insert, scale, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF only, bring to front or send behind. The Raster tab does the same with photos, scans and maps (JPG, PNG, TIFF, BMP, GIF, WebP) and finds moved files. In its own tab, Plan2DXF + Raster2DXF Metrico turns architectural drawings (vector PDFs or scans) into rectified metric lines, circles, dimensions and hatches on their own layers."
+version = "0.10.0"
+description = "PDF pages as images: insert, scale, clip with a rectangle, polygon or an open cut line, make one colour transparent on a single PDF only, bring to front or send behind. English, Italian, Spanish, French, German and Portuguese."
 author = "Macchecaspita"
 license = "GPL-3.0-only"
 repository = "Macchecaspita/opencad-pdf-plugin"
@@ -12,5 +12,5 @@ repository = "Macchecaspita/opencad-pdf-plugin"
 # Open CAD Studio v2026.53 uses API 108.
 api_version = 108
 ribbon_order = 61
-command_prefixes = ["PT_", "P2D_"]
+command_prefixes = ["PT_"]
 xdata_apps = []

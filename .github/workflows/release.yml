@@ -150,8 +150,6 @@ jobs:
           rm dist/version_info.json
           cat dist/plugin.toml
           cp THIRD_PARTY_LICENSES.txt dist/
-          # The built-in model that reads the scans is CC BY-SA 4.0.
-          cp models/LICENSE.md dist/LICENZA-modello-OCR.md
           # Versions 0.x are marked "in fase di test" in the title.
           title="PDF Tools ${GITHUB_REF_NAME}"
           case "$GITHUB_REF_NAME" in v0.*) title="$title (versione di test)";; esac
